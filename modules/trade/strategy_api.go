@@ -3,6 +3,7 @@ package openapi
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -14,27 +15,39 @@ import (
 const (
 	defaultBacktestCapital = 10000
 	maxBacktestFeeRate     = 0.01
+	maxBacktestStopLoss    = 0.5
+	maxBacktestShortRate   = 1
+	maxBacktestFundingRate = 0.01
 )
 
+// regimeAll 不限市场阶段
+const regimeAll strategy.Market = "all"
+
 type backtestTradeResp struct {
-	Action     strategy.Action     `json:"action"`      // buy / sell
+	Action     strategy.Action     `json:"action"`      // buy 开多 / sell 平多 / short 开空 / cover 平空
 	Time       int64               `json:"time"`        // 成交K线的开盘时间（毫秒）
 	SignalTime int64               `json:"signal_time"` // 产生信号的K线开盘时间：市价单为成交前一天收盘，止损单为成交当天
 	Price      float64             `json:"price"`       // 成交价：市价单为成交当天开盘价，止损单为止损价或跳空开盘价
 	Quantity   float64             `json:"quantity"`
-	Amount     float64             `json:"amount"` // 买入为花费资金（含手续费），卖出为扣费后到手资金
+	Amount     float64             `json:"amount"` // 开仓为投入资金（含手续费），平仓为扣费后到手资金
 	Fee        float64             `json:"fee"`
+	Interest   float64             `json:"interest"` // 空单平仓时扣除的借币利息，其余为 0
+	Funding    float64             `json:"funding"`  // 空单平仓时结算的资金费，正数为收到、负数为付出，其余为 0
 	ReasonCode strategy.ReasonCode `json:"reason_code"`
 	Reason     string              `json:"reason"`
 	Indicators map[string]float64  `json:"indicators"`  // 信号K线的价格与策略指标
-	Profit     *float64            `json:"profit"`      // 本笔净收益（已扣双边手续费），仅卖出有值
-	ProfitRate *float64            `json:"profit_rate"` // 本笔净收益率，仅卖出有值
+	Profit     *float64            `json:"profit"`      // 本笔净收益（已计双边手续费、资金费和借币利息），仅平仓有值
+	ProfitRate *float64            `json:"profit_rate"` // 本笔净收益率，仅平仓有值
 }
 
 type backtestSummaryResp struct {
 	InitialCapital     float64 `json:"initial_capital"`
 	FeeRate            float64 `json:"fee_rate"`
 	TotalFee           float64 `json:"total_fee"`
+	ShortRate          float64 `json:"short_rate"`     // 借币年利率
+	TotalInterest      float64 `json:"total_interest"` // 累计借币利息，含未平仓部分
+	FundingRate        float64 `json:"funding_rate"`   // 做空资金费率（每 8 小时）
+	TotalFunding       float64 `json:"total_funding"`  // 累计收到的资金费，负数为付出，含未平仓部分
 	FinalCapital       float64 `json:"final_capital"`
 	TotalProfit        float64 `json:"total_profit"`
 	TotalReturnRate    float64 `json:"total_return_rate"`
@@ -77,26 +90,34 @@ type BacktestResponse struct {
 	Rules           strategy.Rules                             `json:"rules"`
 	Options         map[string]bool                            `json:"options"` // 本次回测各开关的取值
 	ReasonLabels    map[strategy.ReasonCode]string             `json:"reason_labels"`
-	EntryTypes      map[strategy.ReasonCode]strategy.EntryType `json:"entry_types"` // 买入原因代码 → 买入类型与通俗说明
+	EntryTypes      map[strategy.ReasonCode]strategy.EntryType `json:"entry_types"` // 开仓原因代码 → 开仓类型与通俗说明
 	IndicatorLabels []strategy.IndicatorInfo                   `json:"indicator_labels"`
 	Symbol          string                                     `json:"symbol"`
 	StartTime       int64                                      `json:"start_time"`
 	EndTime         int64                                      `json:"end_time"`
 	Trades          []*backtestTradeResp                       `json:"trades"`
 	Summary         backtestSummaryResp                        `json:"summary"`
-	PendingSignal   *pendingSignalResp                         `json:"pending_signal"`
-	Regimes         []regimeSegmentResp                        `json:"regimes"` // 区间内的市场阶段，按时间升序
+	PendingSignals  []pendingSignalResp                        `json:"pending_signals"` // 反手时为先平仓、后开仓两个
+	Direction       strategy.Direction                         `json:"direction"`       // 本次回测的交易方向
+	Regime          strategy.Market                            `json:"regime"`          // 本次回测只在该市场阶段开仓，all 为不限
+	StopLoss        float64                                    `json:"stop_loss"`       // 本次回测的止损比例，0 表示不止损
+	Regimes         []regimeSegmentResp                        `json:"regimes"`         // 区间内的市场阶段，按时间升序
 }
 
 // BacktestRequest 回测参数
 type BacktestRequest struct {
-	StrategyID string
-	Symbol     string
-	StartTime  int64
-	EndTime    int64
-	Capital    float64
-	FeeRate    float64
-	Options    map[string]bool
+	StrategyID  string
+	Symbol      string
+	StartTime   int64
+	EndTime     int64
+	Capital     float64
+	FeeRate     float64
+	Options     map[string]bool
+	Direction   strategy.Direction
+	Regime      strategy.Market // 只在该市场阶段开仓，空值或 all 为不限，只对自适应策略有效
+	StopLoss    float64
+	ShortRate   float64
+	FundingRate float64
 }
 
 // getStrategies 策略列表
@@ -106,7 +127,11 @@ func (o *OpenAPI) getStrategies(c *wkhttp.Context) {
 
 // getStrategyBacktest 用策略回测时间段内的日线，返回每笔买卖记录与汇总
 // 参数: strategy 策略ID(默认 auto_regime)，symbol/start_time/end_time 同K线接口，capital 初始资金(默认10000)，
-// fee_rate 单边手续费率(默认0.001)，options 开启的策略开关，逗号分隔（见 /v1/strategies 的 options）
+// fee_rate 单边手续费率(默认0.001)，options 开启的策略开关，逗号分隔（见 /v1/strategies 的 options），
+// direction 交易方向 both/long/short(默认both)，regime 只在该市场阶段开仓 all/bull/range/bear(默认all)，
+// stop_loss 止损比例(默认见 strategy.DefaultStopRate，0 为不止损)，
+// short_rate 借币年利率(默认见 strategy.DefaultShortRate，0 为不计利息)，
+// funding_rate 做空资金费率/8小时(默认见 strategy.DefaultFundingRate，正数空单收钱、负数付钱)
 func (o *OpenAPI) getStrategyBacktest(c *wkhttp.Context) {
 	q, err := parseKlineQuery(c)
 	if err != nil {
@@ -114,13 +139,17 @@ func (o *OpenAPI) getStrategyBacktest(c *wkhttp.Context) {
 		return
 	}
 	req := BacktestRequest{
-		StrategyID: strings.TrimSpace(c.Query("strategy")),
-		Symbol:     q.symbol,
-		StartTime:  q.startTime,
-		EndTime:    q.endTime,
-		Capital:    defaultBacktestCapital,
-		FeeRate:    strategy.DefaultFeeRate,
-		Options:    map[string]bool{},
+		StrategyID:  strings.TrimSpace(c.Query("strategy")),
+		Symbol:      q.symbol,
+		StartTime:   q.startTime,
+		EndTime:     q.endTime,
+		Capital:     defaultBacktestCapital,
+		FeeRate:     strategy.DefaultFeeRate,
+		Options:     map[string]bool{},
+		Direction:   strategy.DirectionBoth,
+		StopLoss:    strategy.DefaultStopRate,
+		ShortRate:   strategy.DefaultShortRate,
+		FundingRate: strategy.DefaultFundingRate,
 	}
 	if req.StrategyID == "" {
 		req.StrategyID = strategy.DefaultID
@@ -141,6 +170,45 @@ func (o *OpenAPI) getStrategyBacktest(c *wkhttp.Context) {
 		req.FeeRate, err = strconv.ParseFloat(v, 64)
 		if err != nil || req.FeeRate < 0 || req.FeeRate > maxBacktestFeeRate {
 			c.ResponseError(errors.New("fee_rate需在0到0.01之间"))
+			return
+		}
+	}
+	if v := strings.TrimSpace(c.Query("short_rate")); v != "" {
+		req.ShortRate, err = strconv.ParseFloat(v, 64)
+		if err != nil || !(req.ShortRate >= 0 && req.ShortRate <= maxBacktestShortRate) {
+			c.ResponseError(errors.New("short_rate需在0到1之间"))
+			return
+		}
+	}
+	if v := strings.TrimSpace(c.Query("funding_rate")); v != "" {
+		req.FundingRate, err = strconv.ParseFloat(v, 64)
+		if err != nil || !(math.Abs(req.FundingRate) <= maxBacktestFundingRate) {
+			c.ResponseError(errors.New("funding_rate需在-0.01到0.01之间"))
+			return
+		}
+	}
+	if v := strings.TrimSpace(c.Query("stop_loss")); v != "" {
+		req.StopLoss, err = strconv.ParseFloat(v, 64)
+		if err != nil || !(req.StopLoss >= 0 && req.StopLoss <= maxBacktestStopLoss) {
+			c.ResponseError(errors.New("stop_loss需在0到0.5之间"))
+			return
+		}
+	}
+	if v := strings.TrimSpace(c.Query("regime")); v != "" {
+		req.Regime = strategy.Market(v)
+		switch req.Regime {
+		case regimeAll, strategy.MarketBull, strategy.MarketRange, strategy.MarketBear:
+		default:
+			c.ResponseError(errors.New("regime只能是all、bull、range或bear"))
+			return
+		}
+	}
+	if v := strings.TrimSpace(c.Query("direction")); v != "" {
+		req.Direction = strategy.Direction(v)
+		switch req.Direction {
+		case strategy.DirectionBoth, strategy.DirectionLong, strategy.DirectionShort:
+		default:
+			c.ResponseError(errors.New("direction只能是both、long或short"))
 			return
 		}
 	}
@@ -172,7 +240,14 @@ func RunBacktest(klines []*Kline, start int, req BacktestRequest) (*BacktestResp
 		return nil, fmt.Errorf("策略 %s 不存在", req.StrategyID)
 	}
 	info := s.Info()
-	params := strategy.Params{FeeRate: req.FeeRate, Options: map[string]bool{}}
+	params := strategy.Params{FeeRate: req.FeeRate, StopRate: req.StopLoss, ShortRate: req.ShortRate, FundingRate: req.FundingRate, Direction: req.Direction, Options: map[string]bool{}}
+	regime := regimeAll
+	if req.Regime != "" && req.Regime != regimeAll && info.Market == strategy.MarketAuto {
+		regime, params.EntryMarket = req.Regime, req.Regime
+	}
+	for code, label := range strategy.EngineReasonLabels {
+		info.ReasonLabels[code] = label // Info 每次返回新的 map，可直接补充
+	}
 	for _, opt := range info.Options {
 		params.Options[opt.Key] = req.Options[opt.Key] // 只接受策略定义的开关
 	}
@@ -202,6 +277,10 @@ func RunBacktest(klines []*Kline, start int, req BacktestRequest) (*BacktestResp
 		Trades:          make([]*backtestTradeResp, len(result.Trades)),
 		Summary:         backtestSummaryResp(result.Summary),
 		Regimes:         []regimeSegmentResp{},
+		PendingSignals:  []pendingSignalResp{},
+		Direction:       req.Direction,
+		Regime:          regime,
+		StopLoss:        req.StopLoss,
 	}
 	for _, seg := range strategy.RegimeSegments(candles, start) {
 		first, last := candles[seg.StartIndex], candles[seg.EndIndex]
@@ -223,20 +302,22 @@ func RunBacktest(klines []*Kline, start int, req BacktestRequest) (*BacktestResp
 			Quantity:   t.Quantity,
 			Amount:     t.Amount,
 			Fee:        t.Fee,
+			Interest:   t.Interest,
+			Funding:    t.Funding,
 			ReasonCode: t.ReasonCode,
 			Reason:     t.Reason,
 			Indicators: t.Indicators,
 		}
-		if t.Action == strategy.ActionSell {
+		if !t.Action.IsEntry() {
 			profit, rate := t.Profit, t.ProfitRate
 			tr.Profit, tr.ProfitRate = &profit, &rate
 		}
 		resp.Trades[i] = tr
 	}
-	if p := result.Pending; p != nil {
-		resp.PendingSignal = &pendingSignalResp{
+	for _, p := range result.Pending {
+		resp.PendingSignals = append(resp.PendingSignals, pendingSignalResp{
 			Action: p.Action, ReasonCode: p.Code, Reason: p.Reason, SignalTime: p.SignalTime, Indicators: p.Indicators,
-		}
+		})
 	}
 	return resp, nil
 }

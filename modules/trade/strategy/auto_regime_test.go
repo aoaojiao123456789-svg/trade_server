@@ -58,7 +58,7 @@ func runAuto(ind RegimeIndicators, bull, rng stubEval) Result {
 		c[i] = Candle{Time: int64(i), Open: 100, High: 100, Low: 100, Close: 100, Volume: 1}
 	}
 	ev := &autoRegimeEval{c: c, ind: ind, subs: map[Market]Evaluator{MarketBull: bull, MarketRange: rng}}
-	return Simulate(ev, c, 0, 1000, 0)
+	return Simulate(ev, c, 0, 1000, Params{})
 }
 
 func TestClassifyRegime(t *testing.T) {
@@ -128,6 +128,41 @@ func TestAutoEntryDispatchesByRegime(t *testing.T) {
 	}
 }
 
+func TestAutoEntryMarketFilter(t *testing.T) {
+	// 依次为震荡市、牛市、熊市，每天都有开仓信号；只在选中的阶段开仓
+	n := 6
+	all := map[int]bool{}
+	for i := 0; i < n; i++ {
+		all[i] = true
+	}
+	ind := regimeInd(MarketRange, MarketRange, MarketBull, MarketBull, MarketBear, MarketBear)
+	for _, tc := range []struct {
+		only  Market
+		code  ReasonCode
+		entry int64 // 成交时间
+	}{{"", "range", 1}, {MarketRange, "range", 1}, {MarketBull, "bull", 3}, {MarketBear, "bear", 5}} {
+		c := bars(100, 100, 100, 100, 100, 100)
+		ev := &autoRegimeEval{c: c, ind: ind, only: tc.only, subs: map[Market]Evaluator{
+			MarketRange: stubEval{code: "range", entry: all}, MarketBull: stubEval{code: "bull", entry: all}, MarketBear: stubEval{code: "bear", entry: all}}}
+		res := Simulate(ev, c, 0, 1000, Params{})
+		if len(res.Trades) == 0 || res.Trades[0].ReasonCode != tc.code || res.Trades[0].Time != tc.entry {
+			t.Errorf("only=%q: trades = %+v", tc.only, res.Trades)
+		}
+		// 选中牛市时，转入熊市仍按原规则清仓
+		if tc.only == MarketBull && (len(res.Trades) != 2 || res.Trades[1].ReasonCode != ReasonRegimeBear) {
+			t.Errorf("转入熊市应清仓: %+v", res.Trades)
+		}
+	}
+
+	// 规则说明只列该阶段用到的
+	for m, want := range map[Market][2]bool{"": {true, true}, MarketBull: {true, false}, MarketRange: {true, true}, MarketBear: {false, true}} {
+		r := AutoRegime{}.Rules(Params{EntryMarket: m})
+		if (r.Buy != "") != want[0] || (r.Sell != "") != want[0] || (r.Short != "") != want[1] || (r.Cover != "") != want[1] {
+			t.Errorf("%q: rules = %+v", m, r)
+		}
+	}
+}
+
 func TestAutoExitByOwnerAfterRegimeChange(t *testing.T) {
 	// 第0根震荡市买入，第2根转牛市：牛市策略的卖出信号不应影响，第3根震荡市策略卖出
 	res := runAuto(regimeInd(MarketRange, MarketRange, MarketBull, MarketBull, MarketBull),
@@ -169,7 +204,7 @@ func TestAutoWaitsUntilReady(t *testing.T) {
 	ev := &autoRegimeEval{c: c, ind: ind, subs: map[Market]Evaluator{
 		MarketBull: stubEval{code: "bull"}, MarketRange: readyStub{stubEval{code: "range", entry: all}, 2},
 	}}
-	res := Simulate(ev, c, 0, 1000, 0)
+	res := Simulate(ev, c, 0, 1000, Params{})
 	// 第0根阶段未知，第1根震荡市策略指标未就绪，第2根才买入
 	if len(res.Trades) != 1 || res.Trades[0].SignalTime != 2 {
 		t.Errorf("trades = %+v", res.Trades)

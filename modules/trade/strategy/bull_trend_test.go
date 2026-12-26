@@ -23,7 +23,7 @@ func runBullTrend(c []Candle, ind RegimeIndicators, ema40 ...float64) Result {
 	if len(ema40) == 0 {
 		ema40 = fill(len(c), 92)
 	}
-	return Simulate(&bullTrendEval{c: c, ind: ind, exitEMA: ema40}, c, 0, 1000, 0)
+	return Simulate(&bullTrendEval{c: c, ind: ind, exitEMA: ema40}, c, 0, 1000, Params{})
 }
 
 func TestBullTrendSellsAfterThreeClosesBelowEMA40(t *testing.T) {
@@ -94,7 +94,7 @@ func TestBullTrendHoldsAboveEMA40AfterRegimeEnds(t *testing.T) {
 	}
 }
 
-// 止损暂时停用：盘中大跌也不卖，要等连续 3 天收盘低于 EMA40
+// 策略本身不设止损（止损由引擎按 Params.StopRate 统一处理）：未设置时盘中大跌也不卖
 func TestBullTrendNoIntradayStop(t *testing.T) {
 	c, ind := bullTrendFlat(5)
 	ind.ADX = []float64{30, 20, 20, 20, 20}

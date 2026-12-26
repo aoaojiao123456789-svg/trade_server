@@ -11,8 +11,6 @@ import (
 // 买入（空仓时）：市场阶段为牛市（见 regime.go）且收盘 > EMA20
 //
 // 卖出（持仓时）：连续 3 天收盘低于 EMA40，次日开盘卖出；短暂跌破后收回的不卖，避免在大行情中途被甩下车
-//
-// 15% 盘中止损暂时注释掉（见 UpdateStops）：止损是最后的防护，先不加，才能看清买卖规则本身的问题
 type BullTrend struct{}
 
 const (
@@ -27,9 +25,6 @@ const (
 	bullTrendExitDays = 3
 )
 
-// bullTrendStopRate 固定止损比例
-// const bullTrendStopRate = 0.15
-
 func (BullTrend) Info() Info {
 	return Info{
 		ID:          "bull_trend",
@@ -38,10 +33,9 @@ func (BullTrend) Info() Info {
 		MarketLabel: MarketLabels[MarketBull],
 		Description: "牛市阶段站上 EMA20 买入，持有到连续 3 天收盘低于 EMA40",
 		Notes: []string{
-			"替换 24X基因作为牛市阶段的策略：24X 频繁止盈且没有止损，2018～2023 年牛市单合计亏损 42.7%，最差一笔亏 46.3%",
+			"替换早期的 24X基因（已删除）作为牛市阶段的策略：24X 频繁止盈且没有止损，2018～2023 年牛市单合计亏损 42.7%，最差一笔亏 46.3%",
 			"规则只用 2018～2022 年数据挑选，选定后才看 2023 年以后的结果",
 			"卖出规则原为收盘跌破 EMA60 就卖，现改为连续 3 天收盘低于 EMA40：两段历史都略好，且没有错过 2020-10 开始的大行情；单纯卖得更快（如跌破 EMA20、EMA30 就卖）会在大行情中途下车，收益反而下降",
-			"15% 盘中止损暂时停用，先看清买卖规则本身的问题，之后再作为最后防护加回",
 		},
 		Options: []OptionInfo{},
 		ReasonLabels: map[ReasonCode]string{
@@ -56,6 +50,7 @@ func (BullTrend) Info() Info {
 			{"adx", "ADX"}, {"bars_since_high", "距60日新高天数"},
 		},
 		WarmupBars: regimeEMASlow + regimeDMIPeriod,
+		Directions: []Direction{DirectionLong},
 	}
 }
 
@@ -64,7 +59,8 @@ func (BullTrend) Rules(p Params) Rules {
 		Indicators: fmt.Sprintf("EMA20、EMA40、EMA60、EMA120、ADX(14)、%d 日收盘新高", regimeExtremeBars),
 		Buy:        "空仓时：市场阶段为牛市且收盘 > EMA20",
 		Sell:       fmt.Sprintf("持仓时：连续 %d 天收盘 < EMA%d，次日开盘卖出", bullTrendExitDays, bullTrendExitEMA),
-		Execution:  ExecutionRule(p.FeeRate),
+		StopLoss:   StopRule(p.StopRate),
+		Execution:  ExecutionRule(p),
 	}
 }
 
@@ -114,8 +110,3 @@ func (e *bullTrendEval) Exit(i int, _ *Position) Signal {
 	return Signal{ActionSell, ReasonBullTrendExit, fmt.Sprintf(
 		"连续 %d 天收盘低于 EMA%d，当天收盘 %.2f < %.2f", bullTrendExitDays, bullTrendExitEMA, e.c[i].Close, e.exitEMA[i])}
 }
-
-// UpdateStops 止损价固定为买入价的 85%（暂时停用）
-// func (e *bullTrendEval) UpdateStops(_ int, pos *Position) {
-// 	pos.SetStop(Stop{ReasonHardStop, pos.EntryPrice * (1 - bullTrendStopRate), "止损离场：跌破买入价 15%%，止损价 %.2f 被触发"})
-// }

@@ -5,6 +5,19 @@ import (
 	"testing"
 )
 
+const eps = 1e-9
+
+var nan = math.NaN()
+
+// fill 长度为 n、值都是 v 的序列
+func fill(n int, v float64) []float64 {
+	s := make([]float64, n)
+	for i := range s {
+		s[i] = v
+	}
+	return s
+}
+
 // fakeEval 按预设在指定K线给出信号，用于单独测试撮合引擎
 type fakeEval struct {
 	entries map[int]bool
@@ -45,7 +58,7 @@ func bars(opens ...float64) []Candle {
 
 func TestEngineFillsAtNextOpen(t *testing.T) {
 	ev := &fakeEval{entries: map[int]bool{0: true}, exits: map[int]bool{2: true}}
-	res := Simulate(ev, bars(100, 101, 110, 120, 130), 0, 1000, 0.001)
+	res := Simulate(ev, bars(100, 101, 110, 120, 130), 0, 1000, Params{FeeRate: 0.001})
 	if len(res.Trades) != 2 {
 		t.Fatalf("trades = %+v", res.Trades)
 	}
@@ -69,18 +82,18 @@ func TestEngineFillsAtNextOpen(t *testing.T) {
 func TestEngineNoPyramidingAndPending(t *testing.T) {
 	// 持仓中的买入信号忽略；最后一根的卖出信号为待执行
 	ev := &fakeEval{entries: map[int]bool{0: true, 2: true}, exits: map[int]bool{3: true}}
-	res := Simulate(ev, bars(100, 100, 100, 100), 0, 1000, 0)
+	res := Simulate(ev, bars(100, 100, 100, 100), 0, 1000, Params{})
 	if len(res.Trades) != 1 || !res.Summary.Holding {
 		t.Fatalf("trades = %+v", res.Trades)
 	}
-	if res.Pending == nil || res.Pending.Action != ActionSell || res.Pending.SignalTime != 3 {
+	if len(res.Pending) != 1 || res.Pending[0].Action != ActionSell || res.Pending[0].SignalTime != 3 {
 		t.Fatalf("pending = %+v", res.Pending)
 	}
 }
 
 func TestEngineStartIndex(t *testing.T) {
 	ev := &fakeEval{entries: map[int]bool{1: true}}
-	if res := Simulate(ev, bars(100, 100, 100, 100), 2, 1000, 0); len(res.Trades) != 0 {
+	if res := Simulate(ev, bars(100, 100, 100, 100), 2, 1000, Params{}); len(res.Trades) != 0 {
 		t.Fatalf("预热期不应交易: %+v", res.Trades)
 	}
 }
@@ -96,7 +109,7 @@ func TestEngineStops(t *testing.T) {
 	// 第1根开盘 100 买入，收盘挂止损 95/90；第2根最低 94 触发价高的 95
 	c := bars(100, 100, 98, 98)
 	c[2].Low = 94
-	res := Simulate(&fakeEval{entries: map[int]bool{0: true}, stop: stop(95)}, c, 0, 1000, 0)
+	res := Simulate(&fakeEval{entries: map[int]bool{0: true}, stop: stop(95)}, c, 0, 1000, Params{})
 	if len(res.Trades) != 2 || res.Trades[1].Price != 95 || res.Trades[1].ReasonCode != "high" ||
 		res.Trades[1].Reason != "高止损 95.00" || res.Trades[1].SignalTime != 2 {
 		t.Fatalf("trades = %+v", res.Trades)
@@ -104,7 +117,7 @@ func TestEngineStops(t *testing.T) {
 
 	// 跳空低开到 80，按开盘价成交
 	c = bars(100, 100, 80, 80)
-	res = Simulate(&fakeEval{entries: map[int]bool{0: true}, stop: stop(95)}, c, 0, 1000, 0)
+	res = Simulate(&fakeEval{entries: map[int]bool{0: true}, stop: stop(95)}, c, 0, 1000, Params{})
 	if len(res.Trades) != 2 || res.Trades[1].Price != 80 {
 		t.Fatalf("trades = %+v", res.Trades)
 	}
@@ -112,7 +125,7 @@ func TestEngineStops(t *testing.T) {
 
 func TestEngineHoldingAtEnd(t *testing.T) {
 	// 第1根开盘 100 买入，最后收盘 120，按扣卖出手续费估算浮盈
-	res := Simulate(&fakeEval{entries: map[int]bool{0: true}}, bars(100, 100, 120), 0, 1000, 0.001)
+	res := Simulate(&fakeEval{entries: map[int]bool{0: true}}, bars(100, 100, 120), 0, 1000, Params{FeeRate: 0.001})
 	s := res.Summary
 	equity := 999.0 / 100 * 120 * 0.999
 	if !s.Holding || s.FinalCapital != 1000 || math.Abs(s.Equity-equity) > 1e-9 || math.Abs(s.FloatingProfit-(equity-1000)) > 1e-9 {
@@ -121,12 +134,18 @@ func TestEngineHoldingAtEnd(t *testing.T) {
 }
 
 func TestRegistry(t *testing.T) {
-	infos := List()
-	if len(infos) < 2 {
-		t.Fatalf("至少应有牛市、震荡市两个策略: %+v", infos)
+	// 页面只显示自适应策略，子策略仍可按 ID 获取
+	if infos := List(); len(infos) != 1 || infos[0].ID != DefaultID {
+		t.Fatalf("页面应只显示自适应策略: %+v", infos)
+	}
+	for _, id := range []string{"bull_trend", "bear_trend", "range_ema_macd"} {
+		if _, ok := Get(id); !ok {
+			t.Errorf("子策略 %s 应保留", id)
+		}
 	}
 	markets := map[Market]bool{}
-	for _, info := range infos {
+	for _, s := range registry {
+		info := s.Info()
 		s, ok := Get(info.ID)
 		if !ok || s.Info().ID != info.ID {
 			t.Errorf("Get(%s) 失败", info.ID)
@@ -147,15 +166,22 @@ func TestRegistry(t *testing.T) {
 	}
 }
 
+// optionStrategy 带两个开关的策略，一个默认关、一个默认开
+type optionStrategy struct{ AutoRegime }
+
+func (optionStrategy) Info() Info {
+	return Info{Options: []OptionInfo{{Key: "off"}, {Key: "on", Default: true}}}
+}
+
 func TestParamsOption(t *testing.T) {
-	s := Bull24X{}
-	if (Params{}).Option(s, OptionProtectiveStops) {
-		t.Error("默认应关闭")
+	s := optionStrategy{}
+	if (Params{}).Option(s, "off") || !(Params{}).Option(s, "on") {
+		t.Error("未传入时应取默认值")
 	}
-	if !(Params{Options: map[string]bool{OptionProtectiveStops: true}}).Option(s, OptionProtectiveStops) {
+	if !(Params{Options: map[string]bool{"off": true}}).Option(s, "off") {
 		t.Error("应读取传入的开关")
 	}
-	if ExecutionRule(0.00075) == ExecutionRule(0.001) {
+	if ExecutionRule(Params{FeeRate: 0.00075}) == ExecutionRule(Params{FeeRate: 0.001}) {
 		t.Error("成交说明应包含费率")
 	}
 }

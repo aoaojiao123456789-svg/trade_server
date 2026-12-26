@@ -19,7 +19,7 @@ func rangeFlat(n int) ([]Candle, RangeEMAMACDIndicators) {
 }
 
 func runRange(c []Candle, ind RangeEMAMACDIndicators) Result {
-	return Simulate(&rangeEMAMACDEval{c: c, ind: ind}, c, 0, 1000, 0)
+	return Simulate(&rangeEMAMACDEval{c: c, ind: ind}, c, 0, 1000, Params{})
 }
 
 func TestRangeBuyEMACrossAndSellEMACross(t *testing.T) {

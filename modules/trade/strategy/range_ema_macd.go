@@ -17,11 +17,13 @@ import (
 //   - 超跌单：近 3 天出现过 RSI < 35，且当天收阳、RSI 回升（先超跌、后企稳），EMA20 低于 EMA60 时不买（不接下跌趋势中的飞刀）；
 //     收盘回到布林中轨时卖出，买入 5 天后仍未回到中轨也卖出
 //
+// 开空只做趋势单的反向：EMA5 下穿 EMA20、MACD 柱 < 0、K < D，且近期布林带曾收窄；EMA5 上穿 EMA20 时平仓。
+// 超跌单的反向（RSI > 65 后转弱做空、等回中轨）试过后去掉：BTC 历史上 10 笔里只有 1 笔真的跌回中轨，合计亏损
+//
 // 与原脚本的差异：
 //   - 原脚本均线条件比较的是两个常量 macdFast(48) 与 macdSlow(104)，永远不会成立，导致从不买入；
 //     这里改为比较原脚本中已计算但未使用的 EMA5 与 EMA20
 //   - 原脚本的买卖都依赖慢速 MACD 翻转，操作频率低且卖出滞后，这里 MACD 只用于过滤买入，卖出不再等待 MACD
-//   - 原脚本卖出信号为开空单，现货只能做多，这里改为平仓
 //   - 原脚本仓位为 10% 权益，这里与引擎统一为满仓
 type RangeEMAMACD struct{}
 
@@ -31,6 +33,9 @@ const (
 	ReasonRangeOversold    ReasonCode = "range_oversold"         // RSI超跌后企稳
 	ReasonRangeBBMid       ReasonCode = "range_bb_mid"           // 回到布林中轨
 	ReasonRangeTimeout     ReasonCode = "range_oversold_timeout" // 超跌单限时离场
+
+	ReasonRangeShortCross ReasonCode = "range_short_cross" // EMA死叉开空
+	ReasonRangeCoverCross ReasonCode = "range_cover_cross" // EMA金叉平空
 )
 
 const (
@@ -66,12 +71,12 @@ func (RangeEMAMACD) Info() Info {
 			"由 TradingView Pine Script「10/50 EMA + MACD + Bollinger Bands Strategy」优化而来，指标为 TradingView 口径",
 			"原脚本均线条件比较的是常量 macdFast(48) 与 macdSlow(104)，永远不成立导致从不买入；已按意图改为比较 EMA5 与 EMA20",
 			"原规则的买卖都依赖慢速 MACD 翻转，操作频率低且卖出滞后；现在 MACD 只用于过滤买入，卖出不再等待 MACD",
-			"原脚本卖出信号为开空，现货只做多，已改为平仓；原脚本仓位为 10% 权益，回测统一按满仓",
+			"空单只做趋势单的反向，参数相同，没有单独挑选；超跌单的反向（超涨做空）试过后去掉：10 笔里只有 1 笔跌回布林中轨，合计亏损；原脚本仓位为 10% 权益，回测统一按满仓",
 			"原脚本布林带(20,2) 只绘图未参与信号；现在用中轨作为超跌单的卖出线",
 			"趋势单增加 K > D 和布林带收窄过滤，减少弱势反弹和剧烈波动余波中的假金叉；曾有的收盘 > EMA60 过滤已去掉：它是用 2024 年以后的数据挑出来的，在 2018～2022 和 2023 年以后两段数据上都让收益变差（如挡掉了 2023-01-06 的启动）；超跌单增加低买高卖的机会，并要求收阳且 RSI 回升，避免在下跌途中买入",
 			"超跌单买入 5 天后仍未回到布林中轨就卖出，避免反弹失败后一路拿到转熊（如 2018-03 那笔）",
 			"EMA20 低于 EMA60 时不做超跌单：下跌趋势中 RSI 小幅回升就满仓买入，容易接到飞刀（如 2026-11-30 买入，5 天后亏 28.4%）；只过滤超跌单，趋势单不受影响",
-			"超跌单没有固定止损，单独运行本策略时不会因转入熊市清仓；市场阶段自适应策略转熊时会清仓",
+			"单独运行本策略时不会因市场阶段变化而平仓；市场阶段自适应策略转熊时清掉多单、转牛时清掉空单",
 		},
 		Options: []OptionInfo{},
 		ReasonLabels: map[ReasonCode]string{
@@ -80,10 +85,13 @@ func (RangeEMAMACD) Info() Info {
 			ReasonRangeOversold:    "RSI超跌后企稳",
 			ReasonRangeBBMid:       "回到布林中轨",
 			ReasonRangeTimeout:     "超跌限时离场",
+			ReasonRangeShortCross:  "EMA死叉开空(MACD为负、K<D、布林收窄)",
+			ReasonRangeCoverCross:  "EMA金叉平空",
 		},
 		EntryTypes: map[ReasonCode]EntryType{
 			ReasonRangeEMACrossUp: {"趋势单", "盘整之后短期均线向上穿过中期均线，可能启动一波上涨。买它是为了跟随趋势，EMA5 下穿 EMA20 才卖"},
 			ReasonRangeOversold:   {"超跌单", "近几天跌得过急，当天开始回升，且中期趋势没有走坏。买它是为了赚一段反弹，回到布林中轨就卖，5 天没回到也卖"},
+			ReasonRangeShortCross: {"趋势空单", "盘整之后短期均线向下穿过中期均线，可能启动一波下跌。做空是为了跟随下跌趋势，EMA5 上穿 EMA20 才平仓"},
 		},
 		Indicators: []IndicatorInfo{
 			{"close", "收盘"}, {"ema5", "EMA5"}, {"ema20", "EMA20"}, {"ema60", "EMA60"}, {"k", "K"}, {"d", "D"}, {"rsi", "RSI"}, {"delta", "MACD柱"}, {"macd", "MACD"},
@@ -91,6 +99,7 @@ func (RangeEMAMACD) Info() Info {
 		},
 		// MACD 慢线 EMA104 + 信号线 EMA36 才成形，再留出收敛时间
 		WarmupBars: 300,
+		Directions: []Direction{DirectionLong, DirectionShort},
 	}
 }
 
@@ -99,7 +108,10 @@ func (RangeEMAMACD) Rules(p Params) Rules {
 		Indicators: "EMA5、EMA20、EMA60、MACD(48,104,36)（标准参数×4）、KDJ(9,3,3)、RSI(14)、布林带(20,2)",
 		Buy:        "空仓时：①趋势单 — EMA5 上穿 EMA20、MACD 柱 > 0、K > D，且近 10 天内布林带宽度曾处于近 120 天最窄的 30%；②超跌单 — 近 3 天出现过 RSI < 35，且当天收阳、RSI 回升，EMA20 低于 EMA60 时不买",
 		Sell:       "持仓时由买入它的规则卖出：趋势单 — EMA5 下穿 EMA20；超跌单 — 收盘回到布林中轨，或买入 5 天后仍未回到中轨",
-		Execution:  ExecutionRule(p.FeeRate),
+		Short:      "空仓时：趋势空单 — EMA5 下穿 EMA20、MACD 柱 < 0、K < D，且近 10 天内布林带宽度曾处于近 120 天最窄的 30%",
+		Cover:      "持有空单时：EMA5 上穿 EMA20",
+		StopLoss:   StopRule(p.StopRate),
+		Execution:  ExecutionRule(p),
 	}
 }
 
@@ -259,7 +271,38 @@ func (e *rangeEMAMACDEval) oversoldEntry(i int) bool {
 	return false
 }
 
+// shortTrendEntry 趋势空单条件，与 trendEntry 相反
+func (e *rangeEMAMACDEval) shortTrendEntry(i int) bool {
+	ind := e.ind
+	return indicator.CrossUnder(ind.EMAShort, ind.EMALong, i) && ind.Delta[i] < 0 && ind.K[i] < ind.D[i] &&
+		ind.BBSqueeze[i] <= rangeSqueezePct
+}
+
+// EntryShort 开空信号，条件与趋势单买入相反
+func (e *rangeEMAMACDEval) EntryShort(i int) Signal {
+	ind := e.ind
+	if e.shortTrendEntry(i) {
+		return Signal{ActionShort, ReasonRangeShortCross, fmt.Sprintf(
+			"EMA5(%.2f) 下穿 EMA20(%.2f)，MACD 柱 %.2f < 0，K(%.1f) < D(%.1f)，近 %d 天布林带宽度最低处于 %.0f%% 分位",
+			ind.EMAShort[i], ind.EMALong[i], ind.Delta[i], ind.K[i], ind.D[i], rangeSqueezeDays, ind.BBSqueeze[i]*100)}
+	}
+	return Signal{}
+}
+
+// exitShort 平空信号，与趋势单卖出相反
+func (e *rangeEMAMACDEval) exitShort(i int) Signal {
+	ind := e.ind
+	if indicator.CrossOver(ind.EMAShort, ind.EMALong, i) {
+		return Signal{ActionCover, ReasonRangeCoverCross, fmt.Sprintf(
+			"EMA5(%.2f) 上穿 EMA20(%.2f)", ind.EMAShort[i], ind.EMALong[i])}
+	}
+	return Signal{}
+}
+
 func (e *rangeEMAMACDEval) Exit(i int, pos *Position) Signal {
+	if pos.Short {
+		return e.exitShort(i)
+	}
 	ind := e.ind
 	// 买入信号在成交前一根K线收盘产生，据此判断这笔持仓属于哪一类
 	if e.trendEntry(pos.EntryIndex - 1) {
