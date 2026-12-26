@@ -60,6 +60,10 @@ func (Bull24X) Info() Info {
 			ReasonBreakeven:    "保本离场",
 			ReasonHardStop:     "止损离场",
 		},
+		EntryTypes: map[ReasonCode]EntryType{
+			ReasonBullMomentum: {"追涨单", "价格在牛熊线 MA60 上方，上涨动能刚刚转强。买它是为了顺势追涨，涨到布林上轨就卖"},
+			ReasonBearPinbar:   {"抄底单", "价格在牛熊线 MA60 下方，放量急跌后当天被拉回。买它是为了赚超跌反弹，反弹到 MA20 就卖"},
+		},
 		Indicators: []IndicatorInfo{
 			{"close", "收盘"}, {"ma20", "MA20"}, {"ma60", "MA60"}, {"upper", "布林上轨"}, {"lower", "布林下轨"},
 			{"delta", "MACD柱"}, {"macd", "MACD"}, {"signal", "信号线"}, {"rsi", "RSI"}, {"atr", "ATR"},

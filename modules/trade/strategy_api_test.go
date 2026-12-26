@@ -42,6 +42,9 @@ func TestRunBacktestAllStrategies(t *testing.T) {
 			if _, ok := resp.ReasonLabels[tr.ReasonCode]; !ok {
 				t.Errorf("%s: 原因 %s 缺少中文标签", info.ID, tr.ReasonCode)
 			}
+			if e := resp.EntryTypes[tr.ReasonCode]; tr.Action == strategy.ActionBuy && (e.Label == "" || e.Why == "") {
+				t.Errorf("%s: 买入原因 %s 缺少买入类型说明", info.ID, tr.ReasonCode)
+			}
 		}
 
 		b, err := json.Marshal(resp)
@@ -60,9 +63,30 @@ func TestRunBacktestAllStrategies(t *testing.T) {
 		if days != len(klines)-320 {
 			t.Errorf("%s: 市场阶段应覆盖整个区间，实际 %d 天", info.ID, days)
 		}
-		for _, key := range []string{"strategy_id", "market", "rules", "options", "reason_labels", "indicator_labels", "trades", "summary", "pending_signal", "notes", "regimes"} {
+		for _, key := range []string{"strategy_id", "market", "rules", "options", "reason_labels", "entry_types", "indicator_labels", "trades", "summary", "pending_signal", "notes", "regimes"} {
 			if _, ok := m[key]; !ok {
 				t.Errorf("%s: JSON 缺少字段 %s", info.ID, key)
+			}
+		}
+	}
+}
+
+// 每个买入原因都要有买入类型；自适应策略应包含各阶段策略的全部买入类型
+func TestEntryTypesCoverAllBuyReasons(t *testing.T) {
+	want := map[string]map[strategy.ReasonCode]string{
+		"bull_trend":     {strategy.ReasonBullTrendEntry: "牛市单"},
+		"range_ema_macd": {strategy.ReasonRangeEMACrossUp: "趋势单", strategy.ReasonRangeOversold: "超跌单"},
+		"bull_24x":       {strategy.ReasonBullMomentum: "追涨单", strategy.ReasonBearPinbar: "抄底单"},
+		"auto_regime": {strategy.ReasonBullTrendEntry: "牛市单", strategy.ReasonRangeEMACrossUp: "趋势单",
+			strategy.ReasonRangeOversold: "超跌单"},
+	}
+	for _, info := range strategy.List() {
+		if len(info.EntryTypes) != len(want[info.ID]) {
+			t.Errorf("%s: 买入类型 = %v", info.ID, info.EntryTypes)
+		}
+		for code, label := range want[info.ID] {
+			if e := info.EntryTypes[code]; e.Label != label || e.Why == "" {
+				t.Errorf("%s: %s 的买入类型 = %+v, want %s", info.ID, code, e, label)
 			}
 		}
 	}

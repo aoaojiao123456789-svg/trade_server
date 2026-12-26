@@ -69,22 +69,23 @@ type regimeSegmentResp struct {
 
 // BacktestResponse 回测接口返回
 type BacktestResponse struct {
-	StrategyID      string                         `json:"strategy_id"`
-	Strategy        string                         `json:"strategy"`
-	Market          strategy.Market                `json:"market"`
-	MarketLabel     string                         `json:"market_label"`
-	Notes           []string                       `json:"notes"`
-	Rules           strategy.Rules                 `json:"rules"`
-	Options         map[string]bool                `json:"options"` // 本次回测各开关的取值
-	ReasonLabels    map[strategy.ReasonCode]string `json:"reason_labels"`
-	IndicatorLabels []strategy.IndicatorInfo       `json:"indicator_labels"`
-	Symbol          string                         `json:"symbol"`
-	StartTime       int64                          `json:"start_time"`
-	EndTime         int64                          `json:"end_time"`
-	Trades          []*backtestTradeResp           `json:"trades"`
-	Summary         backtestSummaryResp            `json:"summary"`
-	PendingSignal   *pendingSignalResp             `json:"pending_signal"`
-	Regimes         []regimeSegmentResp            `json:"regimes"` // 区间内的市场阶段，按时间升序
+	StrategyID      string                                     `json:"strategy_id"`
+	Strategy        string                                     `json:"strategy"`
+	Market          strategy.Market                            `json:"market"`
+	MarketLabel     string                                     `json:"market_label"`
+	Notes           []string                                   `json:"notes"`
+	Rules           strategy.Rules                             `json:"rules"`
+	Options         map[string]bool                            `json:"options"` // 本次回测各开关的取值
+	ReasonLabels    map[strategy.ReasonCode]string             `json:"reason_labels"`
+	EntryTypes      map[strategy.ReasonCode]strategy.EntryType `json:"entry_types"` // 买入原因代码 → 买入类型与通俗说明
+	IndicatorLabels []strategy.IndicatorInfo                   `json:"indicator_labels"`
+	Symbol          string                                     `json:"symbol"`
+	StartTime       int64                                      `json:"start_time"`
+	EndTime         int64                                      `json:"end_time"`
+	Trades          []*backtestTradeResp                       `json:"trades"`
+	Summary         backtestSummaryResp                        `json:"summary"`
+	PendingSignal   *pendingSignalResp                         `json:"pending_signal"`
+	Regimes         []regimeSegmentResp                        `json:"regimes"` // 区间内的市场阶段，按时间升序
 }
 
 // BacktestRequest 回测参数
@@ -193,6 +194,7 @@ func RunBacktest(klines []*Kline, start int, req BacktestRequest) (*BacktestResp
 		Rules:           s.Rules(params),
 		Options:         params.Options,
 		ReasonLabels:    info.ReasonLabels,
+		EntryTypes:      info.EntryTypes,
 		IndicatorLabels: info.Indicators,
 		Symbol:          req.Symbol,
 		StartTime:       req.StartTime,

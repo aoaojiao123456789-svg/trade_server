@@ -22,11 +22,15 @@ var autoRegimeSubs = map[Market]Strategy{
 
 func (AutoRegime) Info() Info {
 	labels := map[ReasonCode]string{ReasonRegimeBear: "转入熊市清仓"}
+	entryTypes := map[ReasonCode]EntryType{}
 	warmup := regimeEMASlow
 	for _, s := range autoRegimeSubs {
 		info := s.Info()
 		for code, label := range info.ReasonLabels {
 			labels[code] = label
+		}
+		for code, t := range info.EntryTypes {
+			entryTypes[code] = t
 		}
 		if info.WarmupBars > warmup {
 			warmup = info.WarmupBars
@@ -48,6 +52,7 @@ func (AutoRegime) Info() Info {
 		},
 		Options:      []OptionInfo{},
 		ReasonLabels: labels,
+		EntryTypes:   entryTypes,
 		Indicators: []IndicatorInfo{
 			{"close", "收盘"}, {"ema20", "EMA20"}, {"ema40", "EMA40"}, {"ema60", "EMA60"}, {"ema120", "EMA120"},
 			{"adx", "ADX"}, {"bars_since_high", "距60日新高天数"}, {"bars_since_low", "距60日新低天数"},

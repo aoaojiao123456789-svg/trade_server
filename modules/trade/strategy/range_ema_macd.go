@@ -81,6 +81,10 @@ func (RangeEMAMACD) Info() Info {
 			ReasonRangeBBMid:       "回到布林中轨",
 			ReasonRangeTimeout:     "超跌限时离场",
 		},
+		EntryTypes: map[ReasonCode]EntryType{
+			ReasonRangeEMACrossUp: {"趋势单", "盘整之后短期均线向上穿过中期均线，可能启动一波上涨。买它是为了跟随趋势，EMA5 下穿 EMA20 才卖"},
+			ReasonRangeOversold:   {"超跌单", "近几天跌得过急，当天开始回升，且中期趋势没有走坏。买它是为了赚一段反弹，回到布林中轨就卖，5 天没回到也卖"},
+		},
 		Indicators: []IndicatorInfo{
 			{"close", "收盘"}, {"ema5", "EMA5"}, {"ema20", "EMA20"}, {"ema60", "EMA60"}, {"k", "K"}, {"d", "D"}, {"rsi", "RSI"}, {"delta", "MACD柱"}, {"macd", "MACD"},
 			{"signal", "信号线"}, {"bb_upper", "布林上轨"}, {"bb_basis", "布林中轨"}, {"bb_lower", "布林下轨"}, {"bb_squeeze", "近10天布林宽度最低分位"},

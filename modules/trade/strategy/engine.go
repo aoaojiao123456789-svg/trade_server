@@ -94,6 +94,12 @@ type IndicatorInfo struct {
 	Label string `json:"label"`
 }
 
+// EntryType 买入类型：用通俗的话说明这笔为什么买、打算怎么卖，与带具体数值的 Signal.Reason 配合展示
+type EntryType struct {
+	Label string `json:"label"` // 类型名，如「超跌单」
+	Why   string `json:"why"`
+}
+
 // Info 策略元信息
 type Info struct {
 	ID           string                `json:"id"`
@@ -105,8 +111,10 @@ type Info struct {
 	Notes        []string              `json:"notes"`       // 复刻说明、与原脚本的差异等
 	Options      []OptionInfo          `json:"options"`
 	ReasonLabels map[ReasonCode]string `json:"reason_labels"`
-	Indicators   []IndicatorInfo       `json:"indicators"`  // 信号快照字段
-	WarmupBars   int                   `json:"warmup_bars"` // 指标预热所需K线数
+	// EntryTypes 买入原因代码 → 买入类型，每个买入原因都要有
+	EntryTypes map[ReasonCode]EntryType `json:"entry_types"`
+	Indicators []IndicatorInfo          `json:"indicators"`  // 信号快照字段
+	WarmupBars int                      `json:"warmup_bars"` // 指标预热所需K线数
 }
 
 // Rules 策略规则说明（随参数变化）

@@ -48,6 +48,9 @@ func (BullTrend) Info() Info {
 			ReasonBullTrendEntry: "牛市阶段站上EMA20",
 			ReasonBullTrendExit:  "连续3天低于EMA40",
 		},
+		EntryTypes: map[ReasonCode]EntryType{
+			ReasonBullTrendEntry: {"牛市单", "市场处于牛市阶段，价格在均线上方且近期创过新高。买它是为了拿住整段上涨，连续 3 天收盘低于 EMA40 才卖"},
+		},
 		Indicators: []IndicatorInfo{
 			{"close", "收盘"}, {"ema20", "EMA20"}, {"ema40", "EMA40"}, {"ema60", "EMA60"}, {"ema120", "EMA120"},
 			{"adx", "ADX"}, {"bars_since_high", "距60日新高天数"},
