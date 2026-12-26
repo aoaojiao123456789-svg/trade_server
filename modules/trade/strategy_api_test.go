@@ -38,7 +38,7 @@ func TestRunBacktestAllStrategies(t *testing.T) {
 	klines := sineKlines(800)
 	for _, info := range allStrategies(t) {
 		resp, err := RunBacktest(klines, 320, BacktestRequest{
-			StrategyID: info.ID, Symbol: "BTCUSDT", Capital: 1000, FeeRate: 0.001,
+			StrategyID: info.ID, Symbol: "BTCUSDT", LongCapital: 1000, ShortCapital: 1000, FeeRate: 0.001,
 			Options: map[string]bool{"unknown_option": true},
 		})
 		if err != nil {
@@ -78,7 +78,7 @@ func TestRunBacktestAllStrategies(t *testing.T) {
 		if days != len(klines)-320 {
 			t.Errorf("%s: 市场阶段应覆盖整个区间，实际 %d 天", info.ID, days)
 		}
-		for _, key := range []string{"strategy_id", "market", "rules", "options", "reason_labels", "entry_types", "indicator_labels", "trades", "summary", "pending_signals", "direction", "regime", "stop_loss", "notes", "regimes"} {
+		for _, key := range []string{"strategy_id", "market", "rules", "options", "reason_labels", "entry_types", "indicator_labels", "trades", "summary", "pending_signals", "direction", "books", "capital_mode", "regime", "stop_loss", "notes", "regimes"} {
 			if _, ok := m[key]; !ok {
 				t.Errorf("%s: JSON 缺少字段 %s", info.ID, key)
 			}
@@ -91,10 +91,10 @@ func TestEntryTypesCoverAllEntryReasons(t *testing.T) {
 	want := map[string]map[strategy.ReasonCode]string{
 		"bull_trend": {strategy.ReasonBullTrendEntry: "牛市单"},
 		"bear_trend": {strategy.ReasonBearTrendEntry: "熊市空单"},
-		"range_ema_macd": {strategy.ReasonRangeEMACrossUp: "趋势单", strategy.ReasonRangeOversold: "超跌单",
+		"range_ema_macd": {strategy.ReasonRangeEMACrossUp: "趋势单", strategy.ReasonRangeOversold: "超跌单", strategy.ReasonRangeOversoldPat: "超跌形态单", strategy.ReasonRangeBreakout: "超跌突破单",
 			strategy.ReasonRangeShortCross: "趋势空单"},
 		"auto_regime": {strategy.ReasonBullTrendEntry: "牛市单", strategy.ReasonRangeEMACrossUp: "趋势单",
-			strategy.ReasonRangeOversold: "超跌单", strategy.ReasonBearTrendEntry: "熊市空单",
+			strategy.ReasonRangeOversold: "超跌单", strategy.ReasonRangeOversoldPat: "超跌形态单", strategy.ReasonRangeBreakout: "超跌突破单", strategy.ReasonBearTrendEntry: "熊市空单",
 			strategy.ReasonRangeShortCross: "趋势空单"},
 	}
 	for _, info := range allStrategies(t) {
@@ -116,7 +116,7 @@ func TestRunBacktestDirectionAndStop(t *testing.T) {
 		entry strategy.Action
 	}{{strategy.DirectionLong, strategy.ActionBuy}, {strategy.DirectionShort, strategy.ActionShort}} {
 		resp, err := RunBacktest(klines, 320, BacktestRequest{
-			StrategyID: "auto_regime", Capital: 1000, FeeRate: 0.001, Direction: tc.dir, StopLoss: 0.05, ShortRate: 0.1, FundingRate: 0.0002,
+			StrategyID: "auto_regime", LongCapital: 1000, ShortCapital: 1000, FeeRate: 0.001, Direction: tc.dir, StopLoss: 0.05, ShortRate: 0.1, FundingRate: 0.0002,
 		})
 		if err != nil || len(resp.Trades) == 0 {
 			t.Fatalf("%s: err=%v 应有交易", tc.dir, err)
@@ -142,11 +142,67 @@ func TestRunBacktestDirectionAndStop(t *testing.T) {
 	}
 }
 
+func TestRunBacktestBooks(t *testing.T) {
+	klines := sineKlines(800)
+	run := func(d strategy.Direction, long, short float64) *BacktestResponse {
+		resp, err := RunBacktest(klines, 320, BacktestRequest{StrategyID: "auto_regime", LongCapital: long, ShortCapital: short, Direction: d, FeeRate: 0.001})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	both, long, short := run(strategy.DirectionBoth, 1000, 3000), run(strategy.DirectionLong, 1000, 3000), run(strategy.DirectionShort, 1000, 3000)
+	if len(both.Books) != 2 || both.Books[0].Side != "long" || both.Books[1].Side != "short" || len(long.Books) != 1 || len(short.Books) != 1 {
+		t.Fatalf("books = %+v", both.Books)
+	}
+	// 合在一起看时，两本账与单独看完全一致
+	if both.Books[0].Summary != long.Summary || both.Books[1].Summary != short.Summary || len(both.Trades) != len(long.Trades)+len(short.Trades) {
+		t.Errorf("多空应互不影响")
+	}
+	if both.Summary.InitialCapital != 4000 || math.Abs(both.Summary.Equity-long.Summary.Equity-short.Summary.Equity) > 1e-9 {
+		t.Errorf("summary = %+v", both.Summary)
+	}
+	// 改空单资金不影响多单
+	if other := run(strategy.DirectionBoth, 1000, 500); other.Books[0].Summary != long.Summary || other.Books[1].Summary.InitialCapital != 500 {
+		t.Errorf("空单资金不应影响多单: %+v", other.Books)
+	}
+}
+
+func TestRunBacktestShared(t *testing.T) {
+	klines := sineKlines(800)
+	req := BacktestRequest{StrategyID: "auto_regime", LongCapital: 1000, ShortCapital: 1000, Capital: 5000, FeeRate: 0.001, Direction: strategy.DirectionBoth}
+	sep, err := RunBacktest(klines, 320, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Shared = true
+	shared, err := RunBacktest(klines, 320, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sep.CapitalMode != "separate" || shared.CapitalMode != "shared" || sep.Rules.Execution == shared.Rules.Execution {
+		t.Errorf("资金方式: %s / %s", sep.CapitalMode, shared.CapitalMode)
+	}
+	if len(shared.Books) != 1 || shared.Books[0].Side != strategy.DirectionBoth || shared.Books[0].Summary != shared.Summary || shared.Summary.InitialCapital != 5000 {
+		t.Fatalf("books = %+v", shared.Books)
+	}
+	sides := map[strategy.Action]bool{}
+	for i, tr := range shared.Trades {
+		sides[tr.Action] = true
+		if tr.Action.IsEntry() != (i%2 == 0) {
+			t.Fatalf("同时只能持有一笔: 第 %d 条为 %s", i, tr.Action)
+		}
+	}
+	if !sides[strategy.ActionBuy] || !sides[strategy.ActionShort] {
+		t.Errorf("多空都应有交易: %v", sides)
+	}
+}
+
 func TestRunBacktestRegime(t *testing.T) {
 	klines := sineKlines(800)
 	entries := 0
 	for _, m := range []strategy.Market{"", strategy.MarketBull, strategy.MarketRange, strategy.MarketBear} {
-		resp, err := RunBacktest(klines, 320, BacktestRequest{StrategyID: "auto_regime", Capital: 1000, Regime: m})
+		resp, err := RunBacktest(klines, 320, BacktestRequest{StrategyID: "auto_regime", LongCapital: 1000, ShortCapital: 1000, Regime: m})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -173,7 +229,7 @@ func TestRunBacktestRegime(t *testing.T) {
 		t.Error("应有开仓")
 	}
 	// 子策略不区分阶段
-	if resp, err := RunBacktest(klines, 320, BacktestRequest{StrategyID: "bull_trend", Capital: 1000, Regime: strategy.MarketBear}); err != nil || resp.Regime != "all" {
+	if resp, err := RunBacktest(klines, 320, BacktestRequest{StrategyID: "bull_trend", LongCapital: 1000, ShortCapital: 1000, Regime: strategy.MarketBear}); err != nil || resp.Regime != "all" {
 		t.Errorf("子策略应忽略阶段筛选: %v", err)
 	}
 }
@@ -181,7 +237,7 @@ func TestRunBacktestRegime(t *testing.T) {
 func TestRunBacktestUnknownStrategy(t *testing.T) {
 	klines := sineKlines(400)
 	for _, id := range []string{"not_exist", "bull_24x"} { // 24X 已删除
-		if _, err := RunBacktest(klines, 150, BacktestRequest{StrategyID: id, Capital: 1000}); err == nil {
+		if _, err := RunBacktest(klines, 150, BacktestRequest{StrategyID: id, LongCapital: 1000, ShortCapital: 1000}); err == nil {
 			t.Fatalf("%s: 不存在的策略应报错", id)
 		}
 	}

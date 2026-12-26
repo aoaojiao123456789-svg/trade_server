@@ -14,6 +14,9 @@ import (
 
 const (
 	defaultBacktestCapital = 10000
+	// 资金方式：多空各自独立，或共用一笔资金轮流用
+	capitalSeparate        = "separate"
+	capitalShared          = "shared"
 	maxBacktestFeeRate     = 0.01
 	maxBacktestStopLoss    = 0.5
 	maxBacktestShortRate   = 1
@@ -80,6 +83,12 @@ type regimeSegmentResp struct {
 	ChangeRate float64         `json:"change_rate"` // 首根开盘到末根收盘的涨跌幅
 }
 
+// backtestBookResp 一本独立的账（多单或空单）
+type backtestBookResp struct {
+	Side    strategy.Direction  `json:"side"` // long / short，共用资金时为 both
+	Summary backtestSummaryResp `json:"summary"`
+}
+
 // BacktestResponse 回测接口返回
 type BacktestResponse struct {
 	StrategyID      string                                     `json:"strategy_id"`
@@ -95,9 +104,11 @@ type BacktestResponse struct {
 	Symbol          string                                     `json:"symbol"`
 	StartTime       int64                                      `json:"start_time"`
 	EndTime         int64                                      `json:"end_time"`
-	Trades          []*backtestTradeResp                       `json:"trades"`
-	Summary         backtestSummaryResp                        `json:"summary"`
-	PendingSignals  []pendingSignalResp                        `json:"pending_signals"` // 反手时为先平仓、后开仓两个
+	Trades          []*backtestTradeResp                       `json:"trades"`          // 多空两本账合在一起，按成交时间排列
+	Summary         backtestSummaryResp                        `json:"summary"`         // 各本账合计
+	Books           []backtestBookResp                         `json:"books"`           // 多单、空单各自的汇总，只含本次回测的方向；共用资金时只有一本
+	CapitalMode     string                                     `json:"capital_mode"`    // separate / shared
+	PendingSignals  []pendingSignalResp                        `json:"pending_signals"` // 多单、空单可能各有一个
 	Direction       strategy.Direction                         `json:"direction"`       // 本次回测的交易方向
 	Regime          strategy.Market                            `json:"regime"`          // 本次回测只在该市场阶段开仓，all 为不限
 	StopLoss        float64                                    `json:"stop_loss"`       // 本次回测的止损比例，0 表示不止损
@@ -106,18 +117,21 @@ type BacktestResponse struct {
 
 // BacktestRequest 回测参数
 type BacktestRequest struct {
-	StrategyID  string
-	Symbol      string
-	StartTime   int64
-	EndTime     int64
-	Capital     float64
-	FeeRate     float64
-	Options     map[string]bool
-	Direction   strategy.Direction
-	Regime      strategy.Market // 只在该市场阶段开仓，空值或 all 为不限，只对自适应策略有效
-	StopLoss    float64
-	ShortRate   float64
-	FundingRate float64
+	StrategyID   string
+	Symbol       string
+	StartTime    int64
+	EndTime      int64
+	LongCapital  float64 // 多单的初始资金
+	ShortCapital float64 // 空单的初始资金，与多单互相独立
+	Shared       bool    // 多空共用一笔资金，此时用 Capital，不用上面两项
+	Capital      float64
+	FeeRate      float64
+	Options      map[string]bool
+	Direction    strategy.Direction
+	Regime       strategy.Market // 只在该市场阶段开仓，空值或 all 为不限，只对自适应策略有效
+	StopLoss     float64
+	ShortRate    float64
+	FundingRate  float64
 }
 
 // getStrategies 策略列表
@@ -126,7 +140,8 @@ func (o *OpenAPI) getStrategies(c *wkhttp.Context) {
 }
 
 // getStrategyBacktest 用策略回测时间段内的日线，返回每笔买卖记录与汇总
-// 参数: strategy 策略ID(默认 auto_regime)，symbol/start_time/end_time 同K线接口，capital 初始资金(默认10000)，
+// 参数: strategy 策略ID(默认 auto_regime)，symbol/start_time/end_time 同K线接口，long_capital/short_capital 多单、空单各自的初始资金(默认都是10000，互相独立)，
+// capital_mode 资金方式 separate(默认，各自独立)或 shared(共用一笔资金轮流用，初始资金为 capital，默认20000)，
 // fee_rate 单边手续费率(默认0.001)，options 开启的策略开关，逗号分隔（见 /v1/strategies 的 options），
 // direction 交易方向 both/long/short(默认both)，regime 只在该市场阶段开仓 all/bull/range/bear(默认all)，
 // stop_loss 止损比例(默认见 strategy.DefaultStopRate，0 为不止损)，
@@ -139,17 +154,19 @@ func (o *OpenAPI) getStrategyBacktest(c *wkhttp.Context) {
 		return
 	}
 	req := BacktestRequest{
-		StrategyID:  strings.TrimSpace(c.Query("strategy")),
-		Symbol:      q.symbol,
-		StartTime:   q.startTime,
-		EndTime:     q.endTime,
-		Capital:     defaultBacktestCapital,
-		FeeRate:     strategy.DefaultFeeRate,
-		Options:     map[string]bool{},
-		Direction:   strategy.DirectionBoth,
-		StopLoss:    strategy.DefaultStopRate,
-		ShortRate:   strategy.DefaultShortRate,
-		FundingRate: strategy.DefaultFundingRate,
+		StrategyID:   strings.TrimSpace(c.Query("strategy")),
+		Symbol:       q.symbol,
+		StartTime:    q.startTime,
+		EndTime:      q.endTime,
+		LongCapital:  defaultBacktestCapital,
+		ShortCapital: defaultBacktestCapital,
+		Capital:      2 * defaultBacktestCapital,
+		FeeRate:      strategy.DefaultFeeRate,
+		Options:      map[string]bool{},
+		Direction:    strategy.DirectionBoth,
+		StopLoss:     strategy.DefaultStopRate,
+		ShortRate:    strategy.DefaultShortRate,
+		FundingRate:  strategy.DefaultFundingRate,
 	}
 	if req.StrategyID == "" {
 		req.StrategyID = strategy.DefaultID
@@ -159,12 +176,22 @@ func (o *OpenAPI) getStrategyBacktest(c *wkhttp.Context) {
 		c.ResponseError(errors.New("策略不存在"))
 		return
 	}
-	if v := strings.TrimSpace(c.Query("capital")); v != "" {
-		req.Capital, err = strconv.ParseFloat(v, 64)
-		if err != nil || req.Capital <= 0 {
-			c.ResponseError(errors.New("capital必须为正数"))
-			return
+	for key, capital := range map[string]*float64{"long_capital": &req.LongCapital, "short_capital": &req.ShortCapital, "capital": &req.Capital} {
+		if v := strings.TrimSpace(c.Query(key)); v != "" {
+			*capital, err = strconv.ParseFloat(v, 64)
+			if err != nil || !(*capital > 0) || math.IsInf(*capital, 0) {
+				c.ResponseError(errors.New(key + "必须为正数"))
+				return
+			}
 		}
+	}
+	switch strings.TrimSpace(c.Query("capital_mode")) {
+	case "", capitalSeparate:
+	case capitalShared:
+		req.Shared = true
+	default:
+		c.ResponseError(errors.New("capital_mode只能是separate或shared"))
+		return
 	}
 	if v := strings.TrimSpace(c.Query("fee_rate")); v != "" {
 		req.FeeRate, err = strconv.ParseFloat(v, 64)
@@ -240,7 +267,7 @@ func RunBacktest(klines []*Kline, start int, req BacktestRequest) (*BacktestResp
 		return nil, fmt.Errorf("策略 %s 不存在", req.StrategyID)
 	}
 	info := s.Info()
-	params := strategy.Params{FeeRate: req.FeeRate, StopRate: req.StopLoss, ShortRate: req.ShortRate, FundingRate: req.FundingRate, Direction: req.Direction, Options: map[string]bool{}}
+	params := strategy.Params{FeeRate: req.FeeRate, StopRate: req.StopLoss, ShortRate: req.ShortRate, FundingRate: req.FundingRate, Direction: req.Direction, Shared: req.Shared, Options: map[string]bool{}}
 	regime := regimeAll
 	if req.Regime != "" && req.Regime != regimeAll && info.Market == strategy.MarketAuto {
 		regime, params.EntryMarket = req.Regime, req.Regime
@@ -258,7 +285,15 @@ func RunBacktest(klines []*Kline, start int, req BacktestRequest) (*BacktestResp
 			Time: k.StartTime, Open: k.OpenPrice, High: k.HighPrice, Low: k.LowPrice, Close: k.ClosePrice, Volume: k.BaseVolume,
 		}
 	}
-	result := strategy.Backtest(s, candles, start, req.Capital, params)
+	var books []strategy.Book
+	mode := capitalSeparate
+	if req.Shared {
+		mode = capitalShared
+		books = strategy.BacktestShared(s, candles, start, req.Capital, params)
+	} else {
+		books = strategy.BacktestBooks(s, candles, start, req.LongCapital, req.ShortCapital, params)
+	}
+	result := strategy.MergeBooks(books)
 
 	resp := &BacktestResponse{
 		StrategyID:      info.ID,
@@ -277,10 +312,15 @@ func RunBacktest(klines []*Kline, start int, req BacktestRequest) (*BacktestResp
 		Trades:          make([]*backtestTradeResp, len(result.Trades)),
 		Summary:         backtestSummaryResp(result.Summary),
 		Regimes:         []regimeSegmentResp{},
+		Books:           []backtestBookResp{},
+		CapitalMode:     mode,
 		PendingSignals:  []pendingSignalResp{},
 		Direction:       req.Direction,
 		Regime:          regime,
 		StopLoss:        req.StopLoss,
+	}
+	for _, b := range books {
+		resp.Books = append(resp.Books, backtestBookResp{Side: b.Direction, Summary: backtestSummaryResp(b.Result.Summary)})
 	}
 	for _, seg := range strategy.RegimeSegments(candles, start) {
 		first, last := candles[seg.StartIndex], candles[seg.EndIndex]

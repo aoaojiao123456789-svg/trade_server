@@ -57,7 +57,7 @@ func (BullTrend) Info() Info {
 func (BullTrend) Rules(p Params) Rules {
 	return Rules{
 		Indicators: fmt.Sprintf("EMA20、EMA40、EMA60、EMA120、ADX(14)、%d 日收盘新高", regimeExtremeBars),
-		Buy:        "空仓时：市场阶段为牛市且收盘 > EMA20",
+		Buy:        "没有多单时：市场阶段为牛市且收盘 > EMA20",
 		Sell:       fmt.Sprintf("持仓时：连续 %d 天收盘 < EMA%d，次日开盘卖出", bullTrendExitDays, bullTrendExitEMA),
 		StopLoss:   StopRule(p.StopRate),
 		Execution:  ExecutionRule(p),

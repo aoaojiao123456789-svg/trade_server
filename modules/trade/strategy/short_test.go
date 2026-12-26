@@ -299,6 +299,64 @@ func TestRangeNoOverboughtShort(t *testing.T) {
 	}
 }
 
+func TestAutoShortEngulfCover(t *testing.T) {
+	// 全程熊市且收盘低于 EMA20：第14根起可开空，第15根开盘 100 成交；第18根为看涨吞没，之后仍满足开空条件
+	const n = 36
+	run := func(price float64, edit func(c []Candle)) Result {
+		c := make([]Candle, n)
+		for i := range c {
+			c[i] = Candle{Time: int64(i), Open: 100, High: 101, Low: 99, Close: 100, Volume: 1}
+			if i > 15 {
+				c[i] = Candle{Time: int64(i), Open: price, High: price + 1, Low: price - 1, Close: price, Volume: 1}
+			}
+		}
+		c[17] = Candle{Time: 17, Open: price - 1, High: price, Low: price - 4, Close: price - 3, Volume: 1}
+		c[18] = Candle{Time: 18, Open: price - 3, High: price + 1, Low: price - 4, Close: price, Volume: 1}
+		if edit != nil {
+			edit(c)
+		}
+		ms := make([]Market, n)
+		for i := range ms {
+			ms[i] = MarketBear
+		}
+		ind := regimeInd(ms...)
+		ind.EMAFast, ind.EMAMid, ind.ATRPct = fill(n, 150), fill(n, 160), fill(n, 0.5)
+		ev := &autoRegimeEval{c: c, ind: ind, subs: map[Market]Evaluator{
+			MarketBull: stubEval{code: "bull"}, MarketRange: stubEval{code: "range"},
+			MarketBear: &bearTrendEval{c: c, ind: ind, exitEMA: fill(n, 200)}}}
+		return Simulate(ev, c, 14, 1000, Params{})
+	}
+
+	res := run(89, nil)
+	if actions(res) != "short cover short " {
+		t.Fatalf("trades = %+v", res.Trades)
+	}
+	if x := res.Trades[1]; x.ReasonCode != ReasonShortEngulf || x.SignalTime != 18 || x.Time != 19 {
+		t.Errorf("浮盈超过 10%% 且出现看涨吞没应次日平仓: %+v", x)
+	}
+	// 第18根平仓信号后停 10 天，第28根才能再给出开空信号
+	if x := res.Trades[2]; x.SignalTime != 28 || x.Time != 29 {
+		t.Errorf("应歇 10 天后再开空: %+v", x)
+	}
+	if res := run(91, nil); actions(res) != "short " {
+		t.Errorf("浮盈不到 10%% 时不应平仓: %+v", res.Trades)
+	}
+	// 只有长下影、没有吞没：不平
+	if res := run(89, func(c []Candle) {
+		c[17] = c[16]
+		c[18] = Candle{Time: 18, Open: 89, High: 89.5, Low: 81, Close: 89, Volume: 1}
+	}); actions(res) != "short " {
+		t.Errorf("长下影不应触发平仓: %+v", res.Trades)
+	}
+	// 吞没同时带长下影也算
+	if res := run(89, func(c []Candle) {
+		c[17] = Candle{Time: 17, Open: 88.5, High: 89, Low: 86, Close: 87, Volume: 1}
+		c[18] = Candle{Time: 18, Open: 87, High: 89, Low: 79, Close: 89, Volume: 1}
+	}); actions(res) != "short cover short " {
+		t.Errorf("带长下影的看涨吞没也应平仓: %+v", res.Trades)
+	}
+}
+
 func TestAutoShortByRegime(t *testing.T) {
 	ind := regimeInd(MarketBear, MarketBear, MarketBull, MarketBull)
 	c := bars(80, 80, 80, 80)

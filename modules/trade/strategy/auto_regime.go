@@ -10,7 +10,9 @@ import "fmt"
 //
 // 转入熊市时清掉多单，转入牛市时清掉空单。
 //
-// 持仓由开仓的策略负责平仓，阶段切换不会换卖出规则，否则刚买入的仓位可能因为阶段变化而套用不匹配的规则。
+// 空单不论由哪个策略开出，收盘浮盈 10% 以上时出现看涨吞没就平仓，之后 10 天不开空。
+//
+// 其余情况下，持仓由开仓的策略负责平仓，阶段切换不会换卖出规则，否则刚买入的仓位可能因为阶段变化而套用不匹配的规则。
 type AutoRegime struct{}
 
 // ReasonRegimeBear 转入熊市阶段清仓
@@ -18,6 +20,16 @@ const ReasonRegimeBear ReasonCode = "regime_bear"
 
 // ReasonRegimeBull 转入牛市阶段平掉空单
 const ReasonRegimeBull ReasonCode = "regime_bull"
+
+// ReasonShortEngulf 空单盈利后出现看涨吞没平仓
+const ReasonShortEngulf ReasonCode = "short_engulf_cover"
+
+const (
+	// 空单收盘浮盈达到该比例后才看形态：刚开空就出现的看涨吞没多是下跌途中的小反弹。5%～20% 在 2018～2022 和 2023 年以后都比不看形态好
+	shortEngulfGain = 0.1
+	// 形态平仓后暂停开空的天数，从信号当天算起：熊市开空条件很宽，不停的话次日就会重新开空，常撞上反弹而止损。8～20 天在两段数据上都比不看形态好
+	shortEngulfPause = 10
+)
 
 // autoRegimeSubs 各阶段使用的策略，修改分派关系只需改这里
 var autoRegimeSubs = map[Market]Strategy{
@@ -27,7 +39,7 @@ var autoRegimeSubs = map[Market]Strategy{
 }
 
 func (AutoRegime) Info() Info {
-	labels := map[ReasonCode]string{ReasonRegimeBear: "转入熊市清仓", ReasonRegimeBull: "转入牛市平空"}
+	labels := map[ReasonCode]string{ReasonRegimeBear: "转入熊市清仓", ReasonRegimeBull: "转入牛市平空", ReasonShortEngulf: "看涨吞没平空"}
 	entryTypes := map[ReasonCode]EntryType{}
 	warmup := regimeEMASlow
 	for _, s := range autoRegimeSubs {
@@ -42,12 +54,17 @@ func (AutoRegime) Info() Info {
 			warmup = info.WarmupBars
 		}
 	}
+	for _, code := range []ReasonCode{ReasonBearTrendEntry, ReasonRangeShortCross} {
+		t := entryTypes[code]
+		t.Why += fmt.Sprintf("；赚到 %.0f%% 后出现看涨吞没，也先平仓", shortEngulfGain*100)
+		entryTypes[code] = t
+	}
 	return Info{
 		ID:          "auto_regime",
 		Name:        "市场阶段自适应",
 		Market:      MarketAuto,
 		MarketLabel: MarketLabels[MarketAuto],
-		Description: "每天先判断牛市、熊市、震荡市，再用对应阶段的策略：牛市用趋势持有，震荡市用 EMA趋势 + RSI超跌（做空只做趋势单），熊市趋势做空",
+		Description: "每天先判断牛市、熊市、震荡市，再用对应阶段的策略：牛市用趋势持有，震荡市用 EMA趋势 + RSI超跌（做空只做趋势单），熊市趋势做空；空单赚到 10% 后出现看涨吞没就平仓，并暂停开空 10 天",
 		Notes: []string{
 			"阶段判断：牛市 EMA20 > EMA60 > EMA120、ADX >= 25 且 10 天内创过 60 日收盘新高；熊市 EMA20 < EMA60、ADX >= 25 且 10 天内创过 60 日收盘新低；其余为震荡市",
 			"熊市不要求 EMA60 < EMA120：暴涨后 EMA120 远低于 EMA60，大跌时要几个月才能排成空头，会把暴跌误判为震荡市",
@@ -56,6 +73,7 @@ func (AutoRegime) Info() Info {
 			"ATR 占比、布林带宽度只记录供分析，目前不参与阶段判断",
 			"持仓由开仓的策略负责平仓，阶段切换不换平仓规则；转入熊市阶段时清掉多单，转入牛市阶段时清掉空单",
 			"空单规则由多单规则反向而来，参数相同；熊市空单另加了反弹 3 倍 ATR 平仓，因为熊市反弹急，只等站回 EMA40 会吐回大部分浮盈",
+			"空单赚到 10% 后出现看涨吞没就平仓，之后 10 天不开空：不停这几天的话，熊市里次日又会开空，常撞上反弹而止损。没有用长下影，它在熊市里常常只是下跌途中停一下，效果不稳定。历史上只触发 12 次，而且是比较多种组合后选出来的，以后的提升多半没有回测里那么大",
 		},
 		Options:      []OptionInfo{},
 		ReasonLabels: labels,
@@ -78,10 +96,13 @@ func (AutoRegime) Rules(p Params) Rules {
 		Buy:        fmt.Sprintf("牛市阶段 — %s。震荡市阶段 — %s。熊市阶段不买入", bull.Buy, rng.Buy),
 		Sell:       fmt.Sprintf("转入熊市阶段时清仓；否则由买入它的策略卖出。牛市策略买入的仓位 — %s。震荡市策略买入的仓位 — %s", bull.Sell, rng.Sell),
 		Short:      fmt.Sprintf("熊市阶段 — %s。震荡市阶段 — %s。牛市阶段不开空", bear.Short, rng.Short),
-		Cover:      fmt.Sprintf("转入牛市阶段时平仓；否则由开仓的策略平仓。熊市策略开的空单 — %s。震荡市策略开的空单 — %s", bear.Cover, rng.Cover),
+		Cover:      fmt.Sprintf("转入牛市阶段时平仓；收盘浮盈 %.0f%% 以上时出现看涨吞没也平仓；否则由开仓的策略平仓。熊市策略开的空单 — %s。震荡市策略开的空单 — %s", shortEngulfGain*100, bear.Cover, rng.Cover),
 		StopLoss:   StopRule(p.StopRate),
 		Execution:  ExecutionRule(p),
 	}
+	pause := fmt.Sprintf("。看涨吞没平仓后 %d 天内不开空", shortEngulfPause)
+	engulf := fmt.Sprintf("收盘浮盈 %.0f%% 以上时出现看涨吞没也平仓；", shortEngulfGain*100)
+	r.Short += pause
 	// 只看一个阶段时，只列出该阶段会用到的规则
 	switch p.EntryMarket {
 	case MarketBull:
@@ -91,12 +112,12 @@ func (AutoRegime) Rules(p Params) Rules {
 	case MarketRange:
 		r.Buy = fmt.Sprintf("只在震荡市阶段 — %s", rng.Buy)
 		r.Sell = fmt.Sprintf("转入熊市阶段时清仓；否则%s", rng.Sell)
-		r.Short = fmt.Sprintf("只在震荡市阶段 — %s", rng.Short)
-		r.Cover = fmt.Sprintf("转入牛市阶段时平仓；否则%s", rng.Cover)
+		r.Short = fmt.Sprintf("只在震荡市阶段 — %s", rng.Short) + pause
+		r.Cover = fmt.Sprintf("转入牛市阶段时平仓；%s否则%s", engulf, rng.Cover)
 	case MarketBear:
 		r.Buy, r.Sell = "", ""
-		r.Short = fmt.Sprintf("只在熊市阶段 — %s", bear.Short)
-		r.Cover = fmt.Sprintf("转入牛市阶段时平仓；否则%s", bear.Cover)
+		r.Short = fmt.Sprintf("只在熊市阶段 — %s", bear.Short) + pause
+		r.Cover = fmt.Sprintf("转入牛市阶段时平仓；%s否则%s", engulf, bear.Cover)
 	}
 	return r
 }
@@ -114,6 +135,8 @@ type autoRegimeEval struct {
 	ind  RegimeIndicators
 	subs map[Market]Evaluator
 	only Market // 只在该阶段开仓，空值为不限
+	// shortFrom 从第几根K线起可以开空，看涨吞没平仓后推迟；回测按时间顺序逐根调用，每次回测都重新 Prepare
+	shortFrom int
 }
 
 // entrySub 第 i 根K线所处阶段及负责开仓的策略，该阶段不开仓时为 nil
@@ -164,6 +187,9 @@ func (e *autoRegimeEval) Entry(i int) Signal {
 
 // EntryShort 由所处阶段的策略给出开空信号
 func (e *autoRegimeEval) EntryShort(i int) Signal {
+	if i < e.shortFrom {
+		return Signal{}
+	}
 	m, entry := e.entrySub(i)
 	if sub, ok := entry.(ShortEvaluator); ok {
 		return withRegime(sub.EntryShort(i), m)
@@ -190,7 +216,21 @@ func (e *autoRegimeEval) Exit(i int, pos *Position) Signal {
 	if !ok {
 		return Signal{}
 	}
-	return withRegime(sub.Exit(i, pos), m)
+	if sig := sub.Exit(i, pos); sig.Action != ActionNone || !pos.Short {
+		return withRegime(sig, m)
+	}
+	return withRegime(e.engulfCover(i, pos), m)
+}
+
+// engulfCover 空单收盘浮盈达标后出现看涨吞没时平仓，并暂停开空；成交当天刚开仓，从第二天起才看
+func (e *autoRegimeEval) engulfCover(i int, pos *Position) Signal {
+	gain := 1 - e.c[i].Close/pos.EntryPrice
+	if i <= pos.EntryIndex || gain < shortEngulfGain || !engulfing(e.c, i, true) {
+		return Signal{}
+	}
+	e.shortFrom = i + shortEngulfPause
+	return Signal{ActionCover, ReasonShortEngulf, fmt.Sprintf(
+		"收盘 %.2f 比开空价 %.2f 低 %.1f%%，出现看涨吞没；之后 %d 天不开空", e.c[i].Close, pos.EntryPrice, gain*100, shortEngulfPause)}
 }
 
 // Ready 市场阶段和各阶段策略的指标都算出有效值后才开仓

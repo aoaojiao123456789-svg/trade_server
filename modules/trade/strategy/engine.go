@@ -7,6 +7,7 @@
 // 撮合规则与 TradingView 默认一致：每根K线收盘时计算信号，市价单在下一根K线开盘价成交；
 // 止损单在K线内触发，开盘即越过止损价时按开盘价成交。满仓进出，同一时间只持有一个方向的仓位；
 // 平仓信号当天若同时出现反方向的开仓信号，次日开盘平仓后立即反手。开平双边按手续费率扣费。
+// 页面回测把多单、空单分成两本独立的账，各跑一遍再合并；也可以共用一笔资金轮流用，见 books.go。
 //
 // 空单按 1 倍、不加杠杆计算：以全部资金作保证金，卖出等值数量，持仓期间每天按收盘市值计资金费和借币利息，平仓时结算。
 package strategy
@@ -110,6 +111,7 @@ type Params struct {
 	StopRate    float64         // 止损比例，价格朝不利方向偏离开仓价这么多时盘中平仓，0 表示不止损
 	Direction   Direction       // 允许交易的方向，空值等同 both
 	EntryMarket Market          // 只在该市场阶段开仓（按信号当天的阶段），空值为不限；只对 AutoRegime 有效，平仓规则不变
+	Shared      bool            // 多单、空单共用一笔资金轮流用（见 BacktestShared），只影响规则说明
 	Options     map[string]bool // 策略开关，键见 Info.Options
 }
 
@@ -378,7 +380,11 @@ func ExecutionRule(p Params) string {
 	if p.ShortRate > 0 {
 		holding += fmt.Sprintf("，借币按年利率 %s 每天计息", percent(p.ShortRate))
 	}
-	return fmt.Sprintf("每天收盘时判断信号，次日开盘价满仓成交（与 TradingView 一致）；同一时间只持有一笔，未平仓前不再开仓；开平各收 %s 手续费，收益均为扣费后净值；空单按 1 倍、不加杠杆计算，%s；暂不计滑点", percent(p.FeeRate), holding)
+	funds := "多单、空单各用自己的资金，互不影响，各自同时只持有一笔"
+	if p.Shared {
+		funds = "多单、空单共用一笔资金轮流用，同时只持有一笔，手里有单子时不开反方向的单"
+	}
+	return fmt.Sprintf("每天收盘时判断信号，次日开盘价满仓成交（与 TradingView 一致）；%s；开平各收 %s 手续费，收益均为扣费后净值；空单按 1 倍、不加杠杆计算，%s；暂不计滑点", funds, percent(p.FeeRate), holding)
 }
 
 // StopRule 止损规则说明，不止损时为空

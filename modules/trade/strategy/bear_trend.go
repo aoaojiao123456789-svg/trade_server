@@ -60,7 +60,7 @@ func (BearTrend) Info() Info {
 func (BearTrend) Rules(p Params) Rules {
 	return Rules{
 		Indicators: fmt.Sprintf("EMA20、EMA40、EMA60、ADX(14)、ATR(14)、%d 日收盘新低", regimeExtremeBars),
-		Short:      "空仓时：市场阶段为熊市且收盘 < EMA20",
+		Short:      "没有空单时：市场阶段为熊市且收盘 < EMA20",
 		Cover:      fmt.Sprintf("持有空单时：①收盘比持仓以来的最低收盘高出 %.0f 倍 ATR；②连续 %d 天收盘 > EMA%d；满足任一条，次日开盘平仓", bearTrendReboundATR, bullTrendExitDays, bullTrendExitEMA),
 		StopLoss:   StopRule(p.StopRate),
 		Execution:  ExecutionRule(p),
