@@ -44,7 +44,7 @@ func TestRunBacktestAllStrategies(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", info.ID, err)
 		}
-		if resp.StrategyID != info.ID || resp.Rules.Buy+resp.Rules.Short == "" || resp.MarketLabel == "" || len(resp.ReasonLabels) == 0 {
+		if resp.StrategyID != info.ID || len(resp.Rules.Groups) == 0 || resp.MarketLabel == "" || len(resp.ReasonLabels) == 0 {
 			t.Errorf("%s: 元信息缺失 %+v", info.ID, resp)
 		}
 		if _, ok := resp.Options["unknown_option"]; ok {
@@ -105,6 +105,29 @@ func TestEntryTypesCoverAllEntryReasons(t *testing.T) {
 			if e := info.EntryTypes[code]; e.Label != label || e.Why == "" {
 				t.Errorf("%s: %s 的买入类型 = %+v, want %s", info.ID, code, e, label)
 			}
+		}
+	}
+}
+
+// 规则表里的单子要与开仓类型一一对应，且开仓、平仓条件齐全
+func TestRuleSetupsMatchEntryTypes(t *testing.T) {
+	for _, info := range allStrategies(t) {
+		s, _ := strategy.Get(info.ID)
+		seen := map[strategy.ReasonCode]bool{}
+		for _, g := range s.Rules(strategy.Params{}).Groups {
+			if g.Label == "" || g.When == "" {
+				t.Errorf("%s: 阶段说明不全 %+v", info.ID, g)
+			}
+			for _, x := range g.Setups {
+				if seen[x.Code] || x.Label != info.EntryTypes[x.Code].Label || len(x.Entry) == 0 || len(x.Exit) == 0 ||
+					x.Side != strategy.DirectionLong && x.Side != strategy.DirectionShort {
+					t.Errorf("%s: %+v", info.ID, x)
+				}
+				seen[x.Code] = true
+			}
+		}
+		if len(seen) != len(info.EntryTypes) {
+			t.Errorf("%s: 规则表有 %d 类单子，开仓类型有 %d 类", info.ID, len(seen), len(info.EntryTypes))
 		}
 	}
 }

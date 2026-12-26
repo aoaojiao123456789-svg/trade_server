@@ -128,12 +128,43 @@ func (RangeEMAMACD) Info() Info {
 }
 
 func (RangeEMAMACD) Rules(p Params) Rules {
+	squeeze := fmt.Sprintf("近 %d 天内布林带收窄过（宽度处于近 %d 天最窄的 %.0f%%）", rangeSqueezeDays, rangeSqueezeLook, rangeSqueezePct*100)
+	oversold := func(days int) string { return fmt.Sprintf("近 %d 天内 RSI 曾低于 %.0f", days, rangeRSIOversld) }
+	rebound := []string{"收盘回到布林中轨", fmt.Sprintf("买入 %d 天后仍未回到中轨", rangeOversldHold)}
 	return Rules{
-		Indicators: "EMA5、EMA20、EMA60、MACD(48,104,36)（标准参数×4）、KDJ(9,3,3)、RSI(14)、布林带(20,2)",
-		Buy:        "没有多单时：①趋势单 — EMA5 上穿 EMA20、MACD 柱 > 0、K > D，且近 10 天内布林带宽度曾处于近 120 天最窄的 30%；②超跌单 — 近 3 天出现过 RSI < 35，且当天收阳、RSI 回升，EMA20 低于 EMA60 时不买；③超跌形态单 — 近 3 天出现过 RSI < 35，且当天出现看涨形态（长下影或看涨吞没）、收盘低于布林中轨，不看 EMA20 和 EMA60；④超跌突破单 — 近 10 天出现过 RSI < 35，且当天收阳、收盘从下往上突破布林中轨",
-		Sell:       "持仓时由买入它的规则卖出：趋势单 — EMA5 下穿 EMA20，或收盘浮盈 10% 以上时出现看跌形态（长上影或看跌吞没）；超跌单和超跌形态单 — 收盘回到布林中轨，或买入 5 天后仍未回到中轨；超跌突破单 — 收盘到达布林上轨，或跌回中轨下方",
-		Short:      "没有空单时：趋势空单 — EMA5 下穿 EMA20、MACD 柱 < 0、K < D，且近 10 天内布林带宽度曾处于近 120 天最窄的 30%",
-		Cover:      "持有空单时：EMA5 上穿 EMA20",
+		// 顺序与 Entry 的判断顺序一致
+		Groups: []RuleGroup{ruleGroup(MarketRange,
+			Setup{
+				Code: ReasonRangeEMACrossUp, Side: DirectionLong, Label: "趋势单",
+				Entry: []string{fmt.Sprintf("EMA%d 上穿 EMA%d", rangeEMAShort, rangeEMALong), "MACD 柱 > 0", "K > D", squeeze},
+				Exit: []string{
+					fmt.Sprintf("EMA%d 下穿 EMA%d", rangeEMAShort, rangeEMALong),
+					fmt.Sprintf("赚到 %.0f%% 后，出现长上影或看跌吞没", rangePatternGain*100),
+				},
+			},
+			Setup{
+				Code: ReasonRangeOversold, Side: DirectionLong, Label: "超跌单",
+				Entry: []string{oversold(rangeOversldBar), "当天收阳，RSI 回升", fmt.Sprintf("EMA%d 不低于 EMA%d", rangeEMALong, rangeEMATrend)},
+				Exit:  rebound,
+			},
+			Setup{
+				Code: ReasonRangeOversoldPat, Side: DirectionLong, Label: "超跌形态单",
+				Entry: []string{oversold(rangeOversldBar), "当天出现长下影或看涨吞没", "收盘低于布林中轨"},
+				Exit:  rebound,
+			},
+			Setup{
+				Code: ReasonRangeBreakout, Side: DirectionLong, Label: "超跌突破单",
+				Entry: []string{oversold(rangeBreakoutBar), "当天收阳，收盘从下往上突破布林中轨"},
+				Exit:  []string{"收盘到达布林上轨", "收盘跌回布林中轨下方"},
+			},
+			Setup{
+				Code: ReasonRangeShortCross, Side: DirectionShort, Label: "趋势空单",
+				Entry: []string{fmt.Sprintf("EMA%d 下穿 EMA%d", rangeEMAShort, rangeEMALong), "MACD 柱 < 0", "K < D", squeeze},
+				Exit:  []string{fmt.Sprintf("EMA%d 上穿 EMA%d", rangeEMAShort, rangeEMALong)},
+			},
+		)},
+		Common:     []CommonRule{{DirectionLong, "震荡市同一天满足多类多单时，按表中从上到下的顺序取第一类"}},
+		Indicators: fmt.Sprintf("EMA、慢速 MACD(%d,%d,%d)、KDJ(9,3,3)、RSI(%d)、布林带(%d,%.0f)", rangeMACDFast, rangeMACDSlow, rangeMACDSignal, rangeRSIPeriod, rangeBBPeriod, rangeBBMult),
 		StopLoss:   StopRule(p.StopRate),
 		Execution:  ExecutionRule(p),
 	}

@@ -1,6 +1,7 @@
 package strategy
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/TangSengDaoDao/TangSengDaoDaoServer/modules/trade/indicator"
@@ -111,6 +112,16 @@ func (r RegimeIndicators) Classify(i int) Market {
 		}
 	}
 	return MarketRange
+}
+
+// ruleGroup 某个阶段的规则分组，附上该阶段的判断条件，须与 Classify 一致
+func ruleGroup(m Market, setups ...Setup) RuleGroup {
+	when := map[Market]string{
+		MarketBull:  fmt.Sprintf("EMA%d > EMA%d > EMA%d，ADX ≥ %.0f，%d 天内创过 %d 日收盘新高", regimeEMAFast, regimeEMAMid, regimeEMASlow, regimeADXTrend, regimeFreshBars, regimeExtremeBars),
+		MarketRange: "不符合牛市、熊市条件的其余时间",
+		MarketBear:  fmt.Sprintf("EMA%d < EMA%d，ADX ≥ %.0f，%d 天内创过 %d 日收盘新低", regimeEMAFast, regimeEMAMid, regimeADXTrend, regimeFreshBars, regimeExtremeBars),
+	}
+	return RuleGroup{Market: m, Label: MarketLabels[m], When: when[m], Setups: setups}
 }
 
 // RegimeSegment 一段连续处于同一阶段的K线，闭区间

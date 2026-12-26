@@ -90,34 +90,36 @@ func (AutoRegime) Info() Info {
 }
 
 func (AutoRegime) Rules(p Params) Rules {
-	bull, rng, bear := autoRegimeSubs[MarketBull].Rules(p), autoRegimeSubs[MarketRange].Rules(p), autoRegimeSubs[MarketBear].Rules(p)
 	r := Rules{
-		Indicators: fmt.Sprintf("阶段判断：EMA20、EMA60、EMA120、ADX(14)，牛熊需 ADX >= %.0f 且 %d 天内创过 %d 日收盘新高/新低。牛市策略：%s。震荡市策略：%s", regimeADXTrend, regimeFreshBars, regimeExtremeBars, bull.Indicators, rng.Indicators),
-		Buy:        fmt.Sprintf("牛市阶段 — %s。震荡市阶段 — %s。熊市阶段不买入", bull.Buy, rng.Buy),
-		Sell:       fmt.Sprintf("转入熊市阶段时清仓；否则由买入它的策略卖出。牛市策略买入的仓位 — %s。震荡市策略买入的仓位 — %s", bull.Sell, rng.Sell),
-		Short:      fmt.Sprintf("熊市阶段 — %s。震荡市阶段 — %s。牛市阶段不开空", bear.Short, rng.Short),
-		Cover:      fmt.Sprintf("转入牛市阶段时平仓；收盘浮盈 %.0f%% 以上时出现看涨吞没也平仓；否则由开仓的策略平仓。熊市策略开的空单 — %s。震荡市策略开的空单 — %s", shortEngulfGain*100, bear.Cover, rng.Cover),
+		Indicators: fmt.Sprintf("EMA、ADX(14)、ATR(14)、慢速 MACD(%d,%d,%d)、KDJ(9,3,3)、RSI(%d)、布林带(%d,%.0f)", rangeMACDFast, rangeMACDSlow, rangeMACDSignal, rangeRSIPeriod, rangeBBPeriod, rangeBBMult),
 		StopLoss:   StopRule(p.StopRate),
 		Execution:  ExecutionRule(p),
 	}
-	pause := fmt.Sprintf("。看涨吞没平仓后 %d 天内不开空", shortEngulfPause)
-	engulf := fmt.Sprintf("收盘浮盈 %.0f%% 以上时出现看涨吞没也平仓；", shortEngulfGain*100)
-	r.Short += pause
-	// 只看一个阶段时，只列出该阶段会用到的规则
-	switch p.EntryMarket {
-	case MarketBull:
-		r.Buy = fmt.Sprintf("只在牛市阶段 — %s", bull.Buy)
-		r.Sell = fmt.Sprintf("转入熊市阶段时清仓；否则%s", bull.Sell)
-		r.Short, r.Cover = "", ""
-	case MarketRange:
-		r.Buy = fmt.Sprintf("只在震荡市阶段 — %s", rng.Buy)
-		r.Sell = fmt.Sprintf("转入熊市阶段时清仓；否则%s", rng.Sell)
-		r.Short = fmt.Sprintf("只在震荡市阶段 — %s", rng.Short) + pause
-		r.Cover = fmt.Sprintf("转入牛市阶段时平仓；%s否则%s", engulf, rng.Cover)
-	case MarketBear:
-		r.Buy, r.Sell = "", ""
-		r.Short = fmt.Sprintf("只在熊市阶段 — %s", bear.Short) + pause
-		r.Cover = fmt.Sprintf("转入牛市阶段时平仓；%s否则%s", engulf, bear.Cover)
+	common := []CommonRule{
+		{DirectionBoth, "阶段只决定开哪类单，不决定怎么平：阶段变了，仍按开仓时那类单子的规则平仓"},
+		{DirectionLong, "转入熊市时，清掉手里的多单"},
+		{DirectionShort, "转入牛市时，平掉手里的空单"},
+		{DirectionShort, fmt.Sprintf("空单因看涨吞没平仓后，%d 天内不再开空", shortEngulfPause)},
+	}
+	for _, m := range []Market{MarketBull, MarketRange, MarketBear} {
+		if p.EntryMarket != "" && p.EntryMarket != m {
+			continue // 只看一个阶段时，只列出该阶段会开的单子
+		}
+		sub := autoRegimeSubs[m].Rules(p)
+		for _, g := range sub.Groups {
+			for i := range g.Setups {
+				if g.Setups[i].Side == DirectionShort {
+					g.Setups[i].Exit = append(g.Setups[i].Exit, fmt.Sprintf("赚到 %.0f%% 后，出现看涨吞没", shortEngulfGain*100))
+				}
+			}
+			r.Groups = append(r.Groups, g)
+		}
+		common = append(common, sub.Common...)
+	}
+	for _, c := range common {
+		if c.Side == DirectionBoth || r.Has(c.Side) {
+			r.Common = append(r.Common, c)
+		}
 	}
 	return r
 }

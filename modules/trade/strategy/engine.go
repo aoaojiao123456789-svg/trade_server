@@ -166,15 +166,48 @@ type Info struct {
 	Directions []Direction              `json:"directions"`  // 支持的方向：long、short
 }
 
-// Rules 策略规则说明（随参数变化）
+// Rules 策略规则说明（随参数变化），按「市场阶段 → 单子」列出，页面据此画成表格
 type Rules struct {
-	Indicators string `json:"indicators"`
-	Buy        string `json:"buy"`
-	Sell       string `json:"sell"`
-	Short      string `json:"short"` // 开空规则，不支持做空时为空
-	Cover      string `json:"cover"` // 平空规则
-	StopLoss   string `json:"stop_loss"`
-	Execution  string `json:"execution"`
+	Groups     []RuleGroup  `json:"groups"`
+	Common     []CommonRule `json:"common"`     // 不属于某一类单子的规则
+	Indicators string       `json:"indicators"` // 用到的指标及参数
+	StopLoss   string       `json:"stop_loss"`  // 不止损时为空
+	Execution  string       `json:"execution"`
+}
+
+// RuleGroup 一个市场阶段下的各类单子
+type RuleGroup struct {
+	Market Market  `json:"market"`
+	Label  string  `json:"label"`
+	When   string  `json:"when"` // 怎么判断处于该阶段
+	Setups []Setup `json:"setups"`
+}
+
+// Setup 一类单子的开仓、平仓规则
+type Setup struct {
+	Code  ReasonCode `json:"code"` // 对应的开仓原因，名称与 Info.EntryTypes 一致
+	Side  Direction  `json:"side"` // long 或 short
+	Label string     `json:"label"`
+	Entry []string   `json:"entry"` // 开仓条件，须同时满足
+	Exit  []string   `json:"exit"`  // 平仓条件，满足任一条即可
+}
+
+// CommonRule 对多类单子都适用的规则
+type CommonRule struct {
+	Side Direction `json:"side"` // 只与该方向有关，both 为都有关
+	Text string    `json:"text"`
+}
+
+// Has 是否有该方向的开仓规则
+func (r Rules) Has(side Direction) bool {
+	for _, g := range r.Groups {
+		for _, s := range g.Setups {
+			if s.Side == side {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Strategy 一个交易策略

@@ -20,8 +20,8 @@ func BacktestBooks(s Strategy, candles []Candle, startIndex int, longCapital, sh
 			books = append(books, Book{d, Backtest(s, candles, startIndex, capital, q)})
 		}
 	}
-	run(DirectionLong, longCapital, rules.Buy != "")
-	run(DirectionShort, shortCapital, rules.Short != "")
+	run(DirectionLong, longCapital, rules.Has(DirectionLong))
+	run(DirectionShort, shortCapital, rules.Has(DirectionShort))
 	return books
 }
 
@@ -30,9 +30,9 @@ func BacktestBooks(s Strategy, candles []Candle, startIndex int, longCapital, sh
 func BacktestShared(s Strategy, candles []Candle, startIndex int, capital float64, p Params) []Book {
 	if p.Direction == "" || p.Direction == DirectionBoth {
 		p.Direction = DirectionBoth
-		if rules := s.Rules(p); rules.Buy == "" {
+		if rules := s.Rules(p); !rules.Has(DirectionLong) {
 			p.Direction = DirectionShort
-		} else if rules.Short == "" {
+		} else if !rules.Has(DirectionShort) {
 			p.Direction = DirectionLong
 		}
 	}

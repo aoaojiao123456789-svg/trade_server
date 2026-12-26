@@ -157,8 +157,17 @@ func TestAutoEntryMarketFilter(t *testing.T) {
 	// 规则说明只列该阶段用到的
 	for m, want := range map[Market][2]bool{"": {true, true}, MarketBull: {true, false}, MarketRange: {true, true}, MarketBear: {false, true}} {
 		r := AutoRegime{}.Rules(Params{EntryMarket: m})
-		if (r.Buy != "") != want[0] || (r.Sell != "") != want[0] || (r.Short != "") != want[1] || (r.Cover != "") != want[1] {
+		if r.Has(DirectionLong) != want[0] || r.Has(DirectionShort) != want[1] {
 			t.Errorf("%q: rules = %+v", m, r)
+		}
+		if m != "" && (len(r.Groups) != 1 || r.Groups[0].Market != m) {
+			t.Errorf("%q: 应只列该阶段: %+v", m, r.Groups)
+		}
+		// 没有某个方向的单子时，不列只与该方向有关的规则
+		for _, c := range r.Common {
+			if c.Side != DirectionBoth && !r.Has(c.Side) {
+				t.Errorf("%q: 不应列出 %+v", m, c)
+			}
 		}
 	}
 }

@@ -56,9 +56,12 @@ func (BullTrend) Info() Info {
 
 func (BullTrend) Rules(p Params) Rules {
 	return Rules{
-		Indicators: fmt.Sprintf("EMA20、EMA40、EMA60、EMA120、ADX(14)、%d 日收盘新高", regimeExtremeBars),
-		Buy:        "没有多单时：市场阶段为牛市且收盘 > EMA20",
-		Sell:       fmt.Sprintf("持仓时：连续 %d 天收盘 < EMA%d，次日开盘卖出", bullTrendExitDays, bullTrendExitEMA),
+		Groups: []RuleGroup{ruleGroup(MarketBull, Setup{
+			Code: ReasonBullTrendEntry, Side: DirectionLong, Label: "牛市单",
+			Entry: []string{fmt.Sprintf("收盘 > EMA%d", regimeEMAFast)},
+			Exit:  []string{fmt.Sprintf("连续 %d 天收盘 < EMA%d", bullTrendExitDays, bullTrendExitEMA)},
+		})},
+		Indicators: "EMA、ADX(14)",
 		StopLoss:   StopRule(p.StopRate),
 		Execution:  ExecutionRule(p),
 	}
