@@ -2,7 +2,6 @@ package openapi
 
 import (
 	"math"
-	"slices"
 	"strings"
 	"testing"
 
@@ -232,16 +231,6 @@ func TestAddNotesCoverAllSetups(t *testing.T) {
 		if addNotes[code] == "" {
 			t.Errorf("%s 缺少加仓时的历史表现", code)
 		}
-	}
-}
-
-func TestStreaks(t *testing.T) {
-	sig := func(i int, code strategy.ReasonCode) strategy.DailySignal {
-		return strategy.DailySignal{Index: i, Signal: strategy.Signal{Code: code}}
-	}
-	b := &positionBook{signals: []strategy.DailySignal{sig(1, "a"), sig(2, "a"), sig(2, "b"), sig(3, "a"), sig(5, "a"), sig(5, "b")}}
-	if got := b.streaks(); !slices.Equal(got, []int{1, 2, 1, 3, 1, 1}) {
-		t.Errorf("streaks = %v", got)
 	}
 }
 

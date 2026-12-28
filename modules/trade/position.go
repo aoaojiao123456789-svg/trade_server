@@ -32,8 +32,8 @@ var addNotes = map[strategy.ReasonCode]string{
 	strategy.ReasonRangeOversold:    "历史上持仓时再出现的不比空仓时差：约 73% 赚钱，平均每笔 +3.9%；但次数很少，只能参考",
 	strategy.ReasonRangeOversoldPat: "历史上持仓时再出现的不比空仓时差：约 62% 赚钱，平均每笔 +2.0%；但次数很少，只能参考",
 	strategy.ReasonRangeBreakout:    "历史上持仓时没有再出现过这类信号，没有数据可参考",
-	strategy.ReasonRangeShortCross:  "历史上持仓时再出现的约 43% 赚钱，平均每笔 +7.2%；但次数很少，只能参考",
-	strategy.ReasonBearTrendEntry:   "历史上持仓时再出现的明显变差：约 39% 赚钱，平均每笔 +1.3%；空仓时出现的约 58%、+9.9%",
+	strategy.ReasonRangeShortCross:  "历史上持仓时再出现的约 60% 赚钱，平均每笔 +9.7%；但次数很少，只能参考",
+	strategy.ReasonBearTrendEntry:   "历史上持仓时再出现的明显变差：约 39% 赚钱，平均每笔 +1.4%；空仓时出现的约 58%、+9.7%",
 }
 
 var errPositionMissing = errors.New("记录不存在")
@@ -316,26 +316,11 @@ func (b *positionBook) toResp(p *Position, h strategy.Holding, st strategy.Holdi
 	return r
 }
 
-// streaks 每个信号是同一类信号连续出现的第几天，与 b.signals 一一对应
-func (b *positionBook) streaks() []int {
-	out := make([]int, len(b.signals))
-	type run struct{ index, days int }
-	last := map[strategy.ReasonCode]run{}
-	for i, d := range b.signals {
-		r := run{d.Index, 1}
-		if p, ok := last[d.Signal.Code]; ok && p.index == d.Index-1 {
-			r.days = p.days + 1
-		}
-		last[d.Signal.Code], out[i] = r, r.days
-	}
-	return out
-}
-
 // signalViews 最近的开仓信号，去掉已经买了的，以及空单暂停期里的；手里已有同方向持仓时标明是加仓
 func (b *positionBook) signalViews(shortExits []*strategy.HoldingExit) []positionSignalResp {
 	out := []positionSignalResp{}
 	n := len(b.candles)
-	streaks := b.streaks()
+	streaks := strategy.Streaks(b.signals)
 	for i, d := range slices.Backward(b.signals) {
 		if d.Index < n-positionSignalDays {
 			break

@@ -21,6 +21,7 @@ import (
 //   - 超跌突破单：近 10 天出现过 RSI < 35，且当天收阳、收盘从下往上突破布林中轨；收盘到达上轨，或跌回中轨下方时卖出
 //
 // 开空只做趋势单的反向：EMA5 下穿 EMA20、MACD 柱 < 0、K < D，且近期布林带曾收窄；EMA5 上穿 EMA20 时平仓。
+// 还没下穿、但明天收盘价不变就会下穿时，也提前开空，其他条件相同（见 crossUnderNext）。
 // 超跌单的反向（RSI > 65 后转弱做空、等回中轨）试过后去掉：BTC 历史上 10 笔里只有 1 笔真的跌回中轨，合计亏损
 //
 // 与原脚本的差异：
@@ -42,7 +43,7 @@ const (
 	ReasonRangeBBMid       ReasonCode = "range_bb_mid"           // 回到布林中轨
 	ReasonRangeTimeout     ReasonCode = "range_oversold_timeout" // 超跌单限时离场
 
-	ReasonRangeShortCross ReasonCode = "range_short_cross" // EMA死叉开空
+	ReasonRangeShortCross ReasonCode = "range_short_cross" // EMA死叉或即将死叉开空
 	ReasonRangeCoverCross ReasonCode = "range_cover_cross" // EMA金叉平空
 )
 
@@ -91,6 +92,7 @@ func (RangeEMAMACD) Info() Info {
 			"原脚本均线条件比较的是常量 macdFast(48) 与 macdSlow(104)，永远不成立导致从不买入；已按意图改为比较 EMA5 与 EMA20",
 			"原规则的买卖都依赖慢速 MACD 翻转，操作频率低且卖出滞后；现在 MACD 只用于过滤买入，卖出不再等待 MACD",
 			"空单只做趋势单的反向，参数相同，没有单独挑选；超跌单的反向（超涨做空）试过后去掉：10 笔里只有 1 笔跌回布林中轨，合计亏损；原脚本仓位为 10% 权益，回测统一按满仓",
+			"趋势空单不等 EMA5 真的下穿 EMA20：收盘时按“明天价格不变”推算，会下穿就提前开空。真正下穿那天往往已经跌了一段，提前后历史上 20 笔里有 7 笔早一两天开空，结果都更好；换成其他日线收盘时间检验也大多变好，但 2023 年以后改善不明显。如果之后没有真的下穿，仍按原来的平仓规则和止损处理",
 			"原脚本布林带(20,2) 只绘图未参与信号；现在用中轨作为超跌单的卖出线",
 			"趋势单增加 K > D 和布林带收窄过滤，减少弱势反弹和剧烈波动余波中的假金叉；曾有的收盘 > EMA60 过滤已去掉：它是用 2024 年以后的数据挑出来的，在 2018～2022 和 2023 年以后两段数据上都让收益变差（如挡掉了 2023-01-06 的启动）；超跌单增加低买高卖的机会，并要求收阳且 RSI 回升，避免在下跌途中买入",
 			"趋势单买入时，如果近 3 天均量不到之前 20 天的 80%，买入原因里会提醒“缩量，小心假突破”；只提醒，不影响买卖",
@@ -113,7 +115,7 @@ func (RangeEMAMACD) Info() Info {
 			ReasonRangeBreakFail:   "跌回布林中轨下方",
 			ReasonRangeBBMid:       "回到布林中轨",
 			ReasonRangeTimeout:     "超跌限时离场",
-			ReasonRangeShortCross:  "EMA死叉开空(MACD为负、K<D、布林收窄)",
+			ReasonRangeShortCross:  "EMA死叉或即将死叉开空(MACD为负、K<D、布林收窄)",
 			ReasonRangeCoverCross:  "EMA金叉平空",
 		},
 		EntryTypes: map[ReasonCode]EntryType{
@@ -121,7 +123,7 @@ func (RangeEMAMACD) Info() Info {
 			ReasonRangeOversold:    {"超跌单", "近几天跌得过急，当天开始回升，且中期趋势没有走坏。买它是为了赚一段反弹，回到布林中轨就卖，5 天没回到也卖"},
 			ReasonRangeOversoldPat: {"超跌形态单", "近几天跌得过急，当天出现长下影或看涨吞没，说明有人开始接盘。买它是为了赚一段反弹，回到布林中轨就卖，5 天没回到也卖"},
 			ReasonRangeBreakout:    {"超跌突破单", "前些天跌得过急，现在收盘站上了布林中轨，可能由跌转涨。买它是为了跟随突破，到布林上轨就卖；收盘跌回中轨下方说明突破失败，也卖"},
-			ReasonRangeShortCross:  {"趋势空单", "盘整之后短期均线向下穿过中期均线，可能启动一波下跌。做空是为了跟随下跌趋势，EMA5 上穿 EMA20 才平仓"},
+			ReasonRangeShortCross:  {"趋势空单", "盘整之后短期均线向下穿过中期均线，或者明天就会穿过，可能启动一波下跌。做空是为了跟随下跌趋势，EMA5 上穿 EMA20 才平仓"},
 		},
 		Indicators: []IndicatorInfo{
 			{"close", "收盘"}, {"ema5", "EMA5"}, {"ema20", "EMA20"}, {"ema60", "EMA60"}, {"k", "K"}, {"d", "D"}, {"rsi", "RSI"}, {"delta", "MACD柱"}, {"macd", "MACD"},
@@ -165,7 +167,7 @@ func (RangeEMAMACD) Rules(p Params) Rules {
 			},
 			Setup{
 				Code: ReasonRangeShortCross, Side: DirectionShort, Label: "趋势空单",
-				Entry: []string{fmt.Sprintf("EMA%d 下穿 EMA%d", rangeEMAShort, rangeEMALong), "MACD 柱 < 0", "K < D", squeeze},
+				Entry: []string{fmt.Sprintf("EMA%d 下穿 EMA%d，或明天价格不变就会下穿", rangeEMAShort, rangeEMALong), "MACD 柱 < 0", "K < D", squeeze},
 				Exit:  []string{fmt.Sprintf("EMA%d 上穿 EMA%d", rangeEMAShort, rangeEMALong)},
 			},
 		)},
@@ -377,22 +379,32 @@ func (e *rangeEMAMACDEval) recentOversold(i, days int) bool {
 	return false
 }
 
-// shortTrendEntry 趋势空单条件，与 trendEntry 相反
-func (e *rangeEMAMACDEval) shortTrendEntry(i int) bool {
-	ind := e.ind
-	return indicator.CrossUnder(ind.EMAShort, ind.EMALong, i) && ind.Delta[i] < 0 && ind.K[i] < ind.D[i] &&
-		ind.BBSqueeze[i] <= rangeSqueezePct
+// crossUnderNext EMA5 还没有下穿 EMA20，但下一根收盘价与第 i 根相同时就会下穿；同时返回推算出的下一根 EMA5、EMA20。
+// 只用到第 i 根收盘为止的数据
+func (e *rangeEMAMACDEval) crossUnderNext(i int) (short, long float64, ok bool) {
+	close, s, l := e.c[i].Close, e.ind.EMAShort[i], e.ind.EMALong[i]
+	short, long = s+(close-s)*2/(rangeEMAShort+1), l+(close-l)*2/(rangeEMALong+1)
+	return short, long, s > l && short < long
 }
 
-// EntryShort 开空信号，条件与趋势单买入相反
+// EntryShort 开空信号，条件与趋势单买入相反，另外即将下穿时提前开空
 func (e *rangeEMAMACDEval) EntryShort(i int) Signal {
 	ind := e.ind
-	if e.shortTrendEntry(i) {
-		return Signal{ActionShort, ReasonRangeShortCross, fmt.Sprintf(
-			"EMA5(%.2f) 下穿 EMA20(%.2f)，MACD 柱 %.2f < 0，K(%.1f) < D(%.1f)，近 %d 天布林带宽度最低处于 %.0f%% 分位",
-			ind.EMAShort[i], ind.EMALong[i], ind.Delta[i], ind.K[i], ind.D[i], rangeSqueezeDays, ind.BBSqueeze[i]*100)}
+	// 指标无效（NaN）时不成立
+	if !(ind.Delta[i] < 0 && ind.K[i] < ind.D[i] && ind.BBSqueeze[i] <= rangeSqueezePct) {
+		return Signal{}
 	}
-	return Signal{}
+	var cross string
+	if indicator.CrossUnder(ind.EMAShort, ind.EMALong, i) {
+		cross = fmt.Sprintf("EMA5(%.2f) 下穿 EMA20(%.2f)", ind.EMAShort[i], ind.EMALong[i])
+	} else if short, long, ok := e.crossUnderNext(i); ok {
+		cross = fmt.Sprintf("EMA5(%.2f) 即将下穿 EMA20(%.2f)：明天价格不变就会变成 %.2f < %.2f", ind.EMAShort[i], ind.EMALong[i], short, long)
+	} else {
+		return Signal{}
+	}
+	return Signal{ActionShort, ReasonRangeShortCross, fmt.Sprintf(
+		"%s，MACD 柱 %.2f < 0，K(%.1f) < D(%.1f)，近 %d 天布林带宽度最低处于 %.0f%% 分位",
+		cross, ind.Delta[i], ind.K[i], ind.D[i], rangeSqueezeDays, ind.BBSqueeze[i]*100)}
 }
 
 // exitShort 平空信号，与趋势单卖出相反

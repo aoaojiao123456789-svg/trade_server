@@ -3,6 +3,7 @@ package strategy
 import (
 	"fmt"
 	"math"
+	"slices"
 )
 
 // 实际持仓的跟踪：用户自己确认的买卖，成交价和时间与回测不同，但平仓规则完全相同。
@@ -132,6 +133,117 @@ func EntrySignals(ev Evaluator, candles []Candle, from int, stopRate float64) []
 		}
 	}
 	return out
+}
+
+// Streaks 每个信号是同一类信号连续出现的第几天，从 1 开始，与 signals 一一对应
+func Streaks(signals []DailySignal) []int {
+	out := make([]int, len(signals))
+	type run struct{ index, days int }
+	last := map[ReasonCode]run{}
+	for i, d := range signals {
+		r := run{d.Index, 1}
+		if p, ok := last[d.Signal.Code]; ok && p.index == d.Index-1 {
+			r.days = p.days + 1
+		}
+		last[d.Signal.Code], out[i] = r, r.days
+	}
+	return out
+}
+
+// HeldSignal 回测持仓期间新出现的开仓信号：当时资金已占用，没有成交，只用来展示
+type HeldSignal struct {
+	DailySignal
+	Days int // 持仓期间连续出现的天数
+}
+
+// HeldSignals 一本账持仓期间新出现的开仓信号，连续多天的只列第一天。
+// signals 为 EntrySignals 的结果；产生平仓信号的当天不算持仓中，空单平仓后暂停开空的几天也不算
+func HeldSignals(b Book, candles []Candle, signals []DailySignal) []HeldSignal {
+	index := make(map[int64]int, len(candles))
+	for i, c := range candles {
+		index[c.Time] = i
+	}
+	held := make([]bool, len(candles))
+	mark := func(from, to int) {
+		for i := from; i < to; i++ {
+			held[i] = true
+		}
+	}
+	var pauses []*HoldingExit
+	entry := -1
+	for _, t := range b.Result.Trades {
+		if t.Action.IsEntry() {
+			entry = index[t.Time]
+			continue
+		}
+		exit := index[t.SignalTime]
+		mark(entry, exit)
+		entry = -1
+		pauses = append(pauses, &HoldingExit{Index: exit, Code: t.ReasonCode})
+	}
+	if entry >= 0 {
+		end := len(candles)
+		if slices.ContainsFunc(b.Result.Pending, func(p PendingSignal) bool { return !p.Action.IsEntry() }) {
+			end-- // 最后一天已给出平仓信号
+		}
+		mark(entry, end)
+	}
+
+	var out []HeldSignal
+	open := map[ReasonCode]int{} // 各类信号当前这一段在 out 中的位置
+	streaks := Streaks(signals)
+	for i, d := range signals {
+		code, short := d.Signal.Code, d.Signal.Action == ActionShort
+		if streaks[i] == 1 {
+			delete(open, code)
+		}
+		if !held[d.Index] || short && b.Direction == DirectionLong || !short && b.Direction == DirectionShort ||
+			short && slices.ContainsFunc(pauses, func(x *HoldingExit) bool { return x.PausesShort(d.Index) }) {
+			delete(open, code)
+			continue
+		}
+		if at, ok := open[code]; ok {
+			out[at].Days++
+		} else if streaks[i] == 1 {
+			open[code] = len(out)
+			out = append(out, HeldSignal{d, 1})
+		}
+	}
+	return out
+}
+
+// followEval 只在第 at 根K线给出 sig 这一个开仓信号，平仓和止损沿用原策略
+type followEval struct {
+	Evaluator
+	at  int
+	sig Signal
+}
+
+func (e *followEval) Entry(i int) Signal {
+	if i == e.at && e.sig.Action == ActionBuy {
+		return e.sig
+	}
+	return Signal{}
+}
+
+func (e *followEval) EntryShort(i int) Signal {
+	if i == e.at && e.sig.Action == ActionShort {
+		return e.sig
+	}
+	return Signal{}
+}
+
+func (e *followEval) UpdateStops(i int, pos *Position) {
+	if s, ok := e.Evaluator.(StopUpdater); ok {
+		s.UpdateStops(i, pos)
+	}
+}
+
+// FollowSignal 假设另有一笔钱单独跟了信号 d，按同样的平仓、止损、费用规则做这一笔的结果；只用来展示。
+// ev 不能再拿去判断开仓：空单平仓后的暂停会留在里面
+func FollowSignal(ev Evaluator, candles []Candle, d DailySignal, p Params) Result {
+	p.Direction = DirectionBoth
+	return Simulate(&followEval{ev, d.Index, d.Signal}, candles, d.Index, 1, p)
 }
 
 // PausesShort 空单按 exit 平仓后，第 i 根K线是否处于暂停开空的几天里

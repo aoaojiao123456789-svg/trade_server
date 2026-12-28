@@ -2,7 +2,11 @@ package strategy
 
 import (
 	"math"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/TangSengDaoDao/TangSengDaoDaoServer/modules/trade/indicator"
 )
 
 // shortEval 在 fakeEval 基础上支持开空；平仓按仓位方向给出信号
@@ -302,6 +306,49 @@ func TestRangeShortTrend(t *testing.T) {
 		if res := Simulate(e, e.c, 0, 1000, Params{}); len(res.Trades) != 0 {
 			t.Errorf("%s 时不应开空: %+v", name, res.Trades)
 		}
+	}
+}
+
+// 还没下穿，但明天收盘价不变就会下穿时提前开空
+func TestRangeShortCrossNext(t *testing.T) {
+	newEval := func(close float64) *rangeEMAMACDEval {
+		e := rangeShortEval()
+		copy(e.ind.EMAShort, fill(10, 100)) // 一直高于 EMA20(95)，收盘低于 81 时次日会下穿
+		e.c[2].Close = close
+		return e
+	}
+	res := Simulate(newEval(80.9), newEval(80.9).c, 0, 1000, Params{})
+	if actions(res) != "short " || res.Trades[0].ReasonCode != ReasonRangeShortCross || res.Trades[0].SignalTime != 2 ||
+		!strings.Contains(res.Trades[0].Reason, "即将下穿") {
+		t.Errorf("应提前开空，没有真的下穿也不因此平仓: %+v", res.Trades)
+	}
+	if e := newEval(81.1); e.EntryShort(2).Action != ActionNone {
+		t.Error("明天不会下穿时不应开空")
+	}
+	for name, f := range map[string]func(*rangeEMAMACDEval){
+		"MACD柱为正":  func(e *rangeEMAMACDEval) { e.ind.Delta[2] = 1 },
+		"K>D":      func(e *rangeEMAMACDEval) { e.ind.K[2] = 60 },
+		"布林未收窄":    func(e *rangeEMAMACDEval) { e.ind.BBSqueeze[2] = 0.5 },
+		"早已在下方":    func(e *rangeEMAMACDEval) { e.ind.EMAShort[1], e.ind.EMAShort[2] = 90, 90 },
+		"EMA20 无效": func(e *rangeEMAMACDEval) { e.ind.EMALong[2] = math.NaN() },
+	} {
+		e := newEval(80)
+		if f(e); e.EntryShort(2).Action != ActionNone {
+			t.Errorf("%s 时不应开空", name)
+		}
+	}
+
+	// 推算值须与真的多一根同价K线算出的 EMA 一致
+	var closes []float64
+	for i := range 60 {
+		closes = append(closes, 100+10*math.Sin(float64(i)/6))
+	}
+	ema := indicator.PineEMA
+	e := &rangeEMAMACDEval{c: bars(closes...), ind: RangeEMAMACDIndicators{EMAShort: ema(closes, 5), EMALong: ema(closes, 20)}}
+	next := append(slices.Clone(closes), closes[59])
+	short, long, _ := e.crossUnderNext(59)
+	if !near(short, ema(next, 5)[60]) || !near(long, ema(next, 20)[60]) {
+		t.Errorf("推算 = %v %v", short, long)
 	}
 }
 
