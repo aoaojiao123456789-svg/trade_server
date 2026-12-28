@@ -66,11 +66,16 @@ const (
 	rangeSqueezeLook = 120
 	rangeSqueezeDays = 10
 	rangeSqueezePct  = 0.3
-	rangeBBPeriod    = 20
-	rangeBBMult      = 2.0
-	rangeMACDFast    = 12 * 4
-	rangeMACDSlow    = 26 * 4
-	rangeMACDSignal  = 9 * 4
+	// 趋势单的缩量提醒：近 rangeVolDays 天均量低于再往前 rangeVolBase 天均量的 rangeVolThin 时，在买入原因里提示。
+	// 只提醒、不影响买卖：2017 年以来 27 笔里提醒 11 笔、其中 10 笔亏，但门槛稍改结果就不稳，还会挡掉 2021-02 赚 52% 的那笔
+	rangeVolDays    = 3
+	rangeVolBase    = 20
+	rangeVolThin    = 0.8
+	rangeBBPeriod   = 20
+	rangeBBMult     = 2.0
+	rangeMACDFast   = 12 * 4
+	rangeMACDSlow   = 26 * 4
+	rangeMACDSignal = 9 * 4
 )
 
 func (RangeEMAMACD) Info() Info {
@@ -88,6 +93,7 @@ func (RangeEMAMACD) Info() Info {
 			"空单只做趋势单的反向，参数相同，没有单独挑选；超跌单的反向（超涨做空）试过后去掉：10 笔里只有 1 笔跌回布林中轨，合计亏损；原脚本仓位为 10% 权益，回测统一按满仓",
 			"原脚本布林带(20,2) 只绘图未参与信号；现在用中轨作为超跌单的卖出线",
 			"趋势单增加 K > D 和布林带收窄过滤，减少弱势反弹和剧烈波动余波中的假金叉；曾有的收盘 > EMA60 过滤已去掉：它是用 2024 年以后的数据挑出来的，在 2018～2022 和 2023 年以后两段数据上都让收益变差（如挡掉了 2023-01-06 的启动）；超跌单增加低买高卖的机会，并要求收阳且 RSI 回升，避免在下跌途中买入",
+			"趋势单买入时，如果近 3 天均量不到之前 20 天的 80%，买入原因里会提醒“缩量，小心假突破”；只提醒，不影响买卖",
 			"超跌单买入 5 天后仍未回到布林中轨就卖出，避免反弹失败后一路拿到转熊（如 2018-03 那笔）",
 			"EMA20 低于 EMA60 时不做超跌单：下跌趋势中 RSI 小幅回升就满仓买入，容易接到飞刀（如 2026-11-30 买入，5 天后亏 28.4%）；只过滤超跌单，趋势单不受影响",
 			"超跌形态单不看 EMA20 和 EMA60 的关系，改由长下影或看涨吞没确认有人接盘。历史上多出 11 笔、赢 8 笔，利润主要来自其中 2 笔，笔数偏少，效果有待观察；熊市阶段加形态也不值得抄底，所以只在震荡市做",
@@ -289,12 +295,37 @@ func (e *rangeEMAMACDEval) trendEntry(i int) bool {
 		ind.BBSqueeze[i] <= rangeSqueezePct
 }
 
+// thinVolumeTip 近几天明显缩量时返回接在买入原因后面的提醒，否则为空；历史不够或没有成交量时不提醒
+func (e *rangeEMAMACDEval) thinVolumeTip(i int) string {
+	start := i - rangeVolDays - rangeVolBase + 1
+	if start < 0 {
+		return ""
+	}
+	avg := func(candles []Candle) float64 {
+		sum := 0.0
+		for _, c := range candles {
+			sum += c.Volume
+		}
+		return sum / float64(len(candles))
+	}
+	split := i - rangeVolDays + 1
+	base := avg(e.c[start:split])
+	if base <= 0 {
+		return ""
+	}
+	ratio := avg(e.c[split:i+1]) / base
+	if ratio >= rangeVolThin {
+		return ""
+	}
+	return fmt.Sprintf("。⚠ 缩量提醒：近 %d 天均量只有之前 %d 天的 %.0f%%，小心假突破", rangeVolDays, rangeVolBase, math.Floor(ratio*100))
+}
+
 func (e *rangeEMAMACDEval) Entry(i int) Signal {
 	ind := e.ind
 	if e.trendEntry(i) {
 		return Signal{ActionBuy, ReasonRangeEMACrossUp, fmt.Sprintf(
 			"EMA5(%.2f) 上穿 EMA20(%.2f)，MACD 柱 %.2f > 0，K(%.1f) > D(%.1f)，近 %d 天布林带宽度最低处于 %.0f%% 分位",
-			ind.EMAShort[i], ind.EMALong[i], ind.Delta[i], ind.K[i], ind.D[i], rangeSqueezeDays, ind.BBSqueeze[i]*100)}
+			ind.EMAShort[i], ind.EMALong[i], ind.Delta[i], ind.K[i], ind.D[i], rangeSqueezeDays, ind.BBSqueeze[i]*100) + e.thinVolumeTip(i)}
 	}
 	if e.oversoldEntry(i) {
 		k := e.c[i]

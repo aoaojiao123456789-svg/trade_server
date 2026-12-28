@@ -1,6 +1,9 @@
 package strategy
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // AutoRegime 自适应策略：每天收盘先判断市场阶段（见 regime.go），再按阶段分派给对应策略
 //
@@ -86,6 +89,7 @@ func (AutoRegime) Info() Info {
 		},
 		WarmupBars: warmup,
 		Directions: []Direction{DirectionLong, DirectionShort},
+		Setups:     AutoRegime{}.Rules(Params{}).Groups,
 	}
 }
 
@@ -106,15 +110,26 @@ func (AutoRegime) Rules(p Params) Rules {
 			continue // 只看一个阶段时，只列出该阶段会开的单子
 		}
 		sub := autoRegimeSubs[m].Rules(p)
+		longs := 0
 		for _, g := range sub.Groups {
+			if len(p.EntryCodes) > 0 {
+				g.Setups = slices.DeleteFunc(g.Setups, func(s Setup) bool { return !slices.Contains(p.EntryCodes, s.Code) })
+				if len(g.Setups) == 0 {
+					continue
+				}
+			}
 			for i := range g.Setups {
-				if g.Setups[i].Side == DirectionShort {
+				if g.Setups[i].Side == DirectionLong {
+					longs++
+				} else {
 					g.Setups[i].Exit = append(g.Setups[i].Exit, fmt.Sprintf("赚到 %.0f%% 后，出现看涨吞没", shortEngulfGain*100))
 				}
 			}
 			r.Groups = append(r.Groups, g)
 		}
-		common = append(common, sub.Common...)
+		if longs > 1 { // 只开一类多单时，不存在同一天选哪类的问题
+			common = append(common, sub.Common...)
+		}
 	}
 	for _, c := range common {
 		if c.Side == DirectionBoth || r.Has(c.Side) {
@@ -129,14 +144,15 @@ func (AutoRegime) Prepare(candles []Candle, p Params) Evaluator {
 	for m, s := range autoRegimeSubs {
 		subs[m] = s.Prepare(candles, p)
 	}
-	return &autoRegimeEval{c: candles, ind: CalcRegimeIndicators(candles), subs: subs, only: p.EntryMarket}
+	return &autoRegimeEval{c: candles, ind: CalcRegimeIndicators(candles), subs: subs, only: p.EntryMarket, codes: p.EntryCodes}
 }
 
 type autoRegimeEval struct {
-	c    []Candle
-	ind  RegimeIndicators
-	subs map[Market]Evaluator
-	only Market // 只在该阶段开仓，空值为不限
+	c     []Candle
+	ind   RegimeIndicators
+	subs  map[Market]Evaluator
+	only  Market       // 只在该阶段开仓，空值为不限
+	codes []ReasonCode // 只开这几类单子，空为不限
 	// shortFrom 从第几根K线起可以开空，看涨吞没平仓后推迟；回测按时间顺序逐根调用，每次回测都重新 Prepare
 	shortFrom int
 }
@@ -184,7 +200,15 @@ func (e *autoRegimeEval) Entry(i int) Signal {
 	if sub == nil {
 		return Signal{}
 	}
-	return withRegime(sub.Entry(i), m)
+	return withRegime(e.pick(sub.Entry(i)), m)
+}
+
+// pick 只保留所选那几类单子的开仓信号。同一天满足多类时，只算排在最前的那一类，与不筛选时的归类一致
+func (e *autoRegimeEval) pick(sig Signal) Signal {
+	if len(e.codes) > 0 && !slices.Contains(e.codes, sig.Code) {
+		return Signal{}
+	}
+	return sig
 }
 
 // EntryShort 由所处阶段的策略给出开空信号
@@ -194,7 +218,7 @@ func (e *autoRegimeEval) EntryShort(i int) Signal {
 	}
 	m, entry := e.entrySub(i)
 	if sub, ok := entry.(ShortEvaluator); ok {
-		return withRegime(sub.EntryShort(i), m)
+		return withRegime(e.pick(sub.EntryShort(i)), m)
 	}
 	return Signal{}
 }

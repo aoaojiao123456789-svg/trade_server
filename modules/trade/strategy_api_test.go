@@ -3,6 +3,8 @@ package openapi
 import (
 	"encoding/json"
 	"math"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -78,7 +80,7 @@ func TestRunBacktestAllStrategies(t *testing.T) {
 		if days != len(klines)-320 {
 			t.Errorf("%s: 市场阶段应覆盖整个区间，实际 %d 天", info.ID, days)
 		}
-		for _, key := range []string{"strategy_id", "market", "rules", "options", "reason_labels", "entry_types", "indicator_labels", "trades", "summary", "pending_signals", "direction", "books", "capital_mode", "regime", "stop_loss", "notes", "regimes"} {
+		for _, key := range []string{"strategy_id", "market", "rules", "options", "reason_labels", "entry_types", "indicator_labels", "trades", "summary", "pending_signals", "direction", "books", "capital_mode", "regime", "setups", "stop_loss", "notes", "regimes"} {
 			if _, ok := m[key]; !ok {
 				t.Errorf("%s: JSON 缺少字段 %s", info.ID, key)
 			}
@@ -218,6 +220,80 @@ func TestRunBacktestShared(t *testing.T) {
 	}
 	if !sides[strategy.ActionBuy] || !sides[strategy.ActionShort] {
 		t.Errorf("多空都应有交易: %v", sides)
+	}
+}
+
+// 只开某一类单子：只出现该类单子，只有该方向的账，规则表也只剩这一类
+func TestRunBacktestSetup(t *testing.T) {
+	klines := sineKlines(800)
+	run := func(id string, setups ...strategy.ReasonCode) (*BacktestResponse, error) {
+		return RunBacktest(klines, 320, BacktestRequest{StrategyID: id, LongCapital: 1000, ShortCapital: 1000, Setups: setups})
+	}
+	auto, _ := strategy.Get("auto_regime")
+	n := 0
+	for _, g := range auto.Info().Setups {
+		for _, x := range g.Setups {
+			n++
+			resp, err := run("auto_regime", x.Code)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(resp.Setups, []strategy.ReasonCode{x.Code}) || len(resp.Books) != 1 || resp.Books[0].Side != x.Side {
+				t.Errorf("%s: setup = %s, books = %+v", x.Label, resp.Setups, resp.Books)
+			}
+			if gs := resp.Rules.Groups; len(gs) != 1 || len(gs[0].Setups) != 1 || gs[0].Setups[0].Code != x.Code {
+				t.Errorf("%s: 规则表 = %+v", x.Label, gs)
+			}
+			for _, tr := range resp.Trades {
+				if tr.Action.IsEntry() && tr.ReasonCode != x.Code {
+					t.Errorf("%s: 混入了其他单子 %+v", x.Label, tr)
+				}
+			}
+		}
+	}
+	if n != len(auto.Info().EntryTypes) {
+		t.Errorf("可筛选的单子有 %d 类，开仓类型有 %d 类", n, len(auto.Info().EntryTypes))
+	}
+	if _, err := run("auto_regime", "no_such"); err == nil {
+		t.Error("不存在的单子类型应报错")
+	}
+	// 不筛选，或策略不支持筛选时为空
+	all, err := run("auto_regime")
+	if err != nil || len(all.Setups) != 0 {
+		t.Fatalf("%v %+v", err, all)
+	}
+	if resp, err := run("bull_trend", "no_such"); err != nil || len(resp.Setups) != 0 {
+		t.Errorf("%v %+v", err, resp)
+	}
+
+	// 同时开几类：顺序不影响结果，重复的只算一次；多空都有时两本账都在
+	pair := []strategy.ReasonCode{strategy.ReasonBullTrendEntry, strategy.ReasonBearTrendEntry}
+	resp, err := run("auto_regime", pair[1], pair[0], pair[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(resp.Setups, pair) || len(resp.Books) != 2 || len(resp.Rules.Groups) != 2 {
+		t.Errorf("setups = %v, books = %d, groups = %d", resp.Setups, len(resp.Books), len(resp.Rules.Groups))
+	}
+	for _, tr := range resp.Trades {
+		if tr.Action.IsEntry() && !slices.Contains(pair, tr.ReasonCode) {
+			t.Errorf("混入了其他单子 %+v", tr)
+		}
+	}
+
+	// 全部选上与不筛选完全一样
+	var codes []strategy.ReasonCode
+	for _, g := range auto.Info().Setups {
+		for _, x := range g.Setups {
+			codes = append(codes, x.Code)
+		}
+	}
+	every, err := run("auto_regime", codes...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(every.Trades, all.Trades) || !reflect.DeepEqual(every.Rules, all.Rules) {
+		t.Error("全部选上应与不筛选一致")
 	}
 }
 

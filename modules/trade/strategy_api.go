@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -25,6 +26,9 @@ const (
 
 // regimeAll 不限市场阶段
 const regimeAll strategy.Market = "all"
+
+// setupAll 不限单子类型
+const setupAll = "all"
 
 type backtestTradeResp struct {
 	Action     strategy.Action     `json:"action"`      // buy 开多 / sell 平多 / short 开空 / cover 平空
@@ -112,6 +116,7 @@ type BacktestResponse struct {
 	Direction       strategy.Direction                         `json:"direction"`       // 本次回测的交易方向
 	Regime          strategy.Market                            `json:"regime"`          // 本次回测只在该市场阶段开仓，all 为不限
 	StopLoss        float64                                    `json:"stop_loss"`       // 本次回测的止损比例，0 表示不止损
+	Setups          []strategy.ReasonCode                      `json:"setups"`          // 本次回测只开这几类单子（开仓原因代码），按规则表的顺序，空为不限
 	Regimes         []regimeSegmentResp                        `json:"regimes"`         // 区间内的市场阶段，按时间升序
 }
 
@@ -128,7 +133,8 @@ type BacktestRequest struct {
 	FeeRate      float64
 	Options      map[string]bool
 	Direction    strategy.Direction
-	Regime       strategy.Market // 只在该市场阶段开仓，空值或 all 为不限，只对自适应策略有效
+	Regime       strategy.Market       // 只在该市场阶段开仓，空值或 all 为不限，只对自适应策略有效
+	Setups       []strategy.ReasonCode // 只开这几类单子，空为不限，只对自适应策略有效
 	StopLoss     float64
 	ShortRate    float64
 	FundingRate  float64
@@ -143,7 +149,7 @@ func (o *OpenAPI) getStrategies(c *wkhttp.Context) {
 // 参数: strategy 策略ID(默认 auto_regime)，symbol/start_time/end_time 同K线接口，long_capital/short_capital 多单、空单各自的初始资金(默认都是10000，互相独立)，
 // capital_mode 资金方式 separate(默认，各自独立)或 shared(共用一笔资金轮流用，初始资金为 capital，默认20000)，
 // fee_rate 单边手续费率(默认0.001)，options 开启的策略开关，逗号分隔（见 /v1/strategies 的 options），
-// direction 交易方向 both/long/short(默认both)，regime 只在该市场阶段开仓 all/bull/range/bear(默认all)，
+// direction 交易方向 both/long/short(默认both)，regime 只在该市场阶段开仓 all/bull/range/bear(默认all)，setup 只开某几类单子，逗号分隔，取值为 /v1/strategies 里 setups 的 code(默认all)，
 // stop_loss 止损比例(默认见 strategy.DefaultStopRate，0 为不止损)，
 // short_rate 借币年利率(默认见 strategy.DefaultShortRate，0 为不计利息)，
 // funding_rate 做空资金费率/8小时(默认见 strategy.DefaultFundingRate，正数空单收钱、负数付钱)
@@ -230,6 +236,11 @@ func (o *OpenAPI) getStrategyBacktest(c *wkhttp.Context) {
 			return
 		}
 	}
+	for _, code := range strings.Split(c.Query("setup"), ",") {
+		if code = strings.TrimSpace(code); code != "" && code != setupAll {
+			req.Setups = append(req.Setups, strategy.ReasonCode(code))
+		}
+	}
 	if v := strings.TrimSpace(c.Query("direction")); v != "" {
 		req.Direction = strategy.Direction(v)
 		switch req.Direction {
@@ -271,6 +282,22 @@ func RunBacktest(klines []*Kline, start int, req BacktestRequest) (*BacktestResp
 	regime := regimeAll
 	if req.Regime != "" && req.Regime != regimeAll && info.Market == strategy.MarketAuto {
 		regime, params.EntryMarket = req.Regime, req.Regime
+	}
+	setups := []strategy.ReasonCode{}
+	if info.Market == strategy.MarketAuto {
+		for _, code := range req.Setups {
+			if _, ok := info.EntryTypes[code]; !ok {
+				return nil, fmt.Errorf("没有 %s 这类单子", code)
+			}
+		}
+		for _, g := range info.Setups { // 按规则表的顺序，并去重
+			for _, x := range g.Setups {
+				if slices.Contains(req.Setups, x.Code) {
+					setups = append(setups, x.Code)
+				}
+			}
+		}
+		params.EntryCodes = setups
 	}
 	for code, label := range strategy.EngineReasonLabels {
 		info.ReasonLabels[code] = label // Info 每次返回新的 map，可直接补充
@@ -317,6 +344,7 @@ func RunBacktest(klines []*Kline, start int, req BacktestRequest) (*BacktestResp
 		PendingSignals:  []pendingSignalResp{},
 		Direction:       req.Direction,
 		Regime:          regime,
+		Setups:          setups,
 		StopLoss:        req.StopLoss,
 	}
 	for _, b := range books {

@@ -2,6 +2,7 @@ package strategy
 
 import (
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -405,5 +406,48 @@ func TestBBSqueeze(t *testing.T) {
 	// 中轨无效时为 NaN
 	if got := bbSqueeze([]float64{nan}, []float64{nan}, []float64{nan}); !math.IsNaN(got[0]) {
 		t.Errorf("无效宽度应为 NaN: %v", got)
+	}
+}
+
+// 趋势单缩量提醒：只改买入原因的文字，不影响是否买入
+func TestRangeThinVolumeTip(t *testing.T) {
+	const cross = rangeVolDays + rangeVolBase - 1 // 金叉当天，历史刚好够算
+	run := func(at int, base, recent float64) Trade {
+		t.Helper()
+		c, ind := rangeFlat(at + 3)
+		ind.Delta = fill(at+3, 1)
+		for i := range c {
+			c[i].Volume = base
+			if i < at {
+				ind.EMAShort[i] = 99
+			}
+			if i > at-rangeVolDays && i <= at {
+				c[i].Volume = recent
+			}
+		}
+		c[at+1].Volume = 0.01 // 信号之后的成交量不应被用到
+		res := runRange(c, ind)
+		if len(res.Trades) != 1 || res.Trades[0].ReasonCode != ReasonRangeEMACrossUp || res.Trades[0].Time != int64(at+1) {
+			t.Fatalf("提醒不应影响买入: %+v", res.Trades)
+		}
+		return res.Trades[0]
+	}
+	for _, tc := range []struct {
+		name         string
+		at           int
+		base, recent float64
+		want         string
+	}{
+		{"缩量", cross, 100, 67, "近 3 天均量只有之前 20 天的 67%"},
+		{"刚好 80% 不提醒", cross, 100, 80, ""},
+		{"接近 80% 不显示成 80%", cross, 1000, 799, "的 79%"},
+		{"放量", cross, 100, 150, ""},
+		{"历史不够", cross - 1, 100, 10, ""},
+		{"没有成交量", cross, 0, 0, ""},
+	} {
+		got := run(tc.at, tc.base, tc.recent).Reason
+		if strings.Contains(got, "缩量提醒") != (tc.want != "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: reason = %q", tc.name, got)
+		}
 	}
 }

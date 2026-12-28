@@ -111,6 +111,7 @@ type Params struct {
 	StopRate    float64         // 止损比例，价格朝不利方向偏离开仓价这么多时盘中平仓，0 表示不止损
 	Direction   Direction       // 允许交易的方向，空值等同 both
 	EntryMarket Market          // 只在该市场阶段开仓（按信号当天的阶段），空值为不限；只对 AutoRegime 有效，平仓规则不变
+	EntryCodes  []ReasonCode    // 只开这几类单子（开仓原因代码），空为不限；只对 AutoRegime 有效，平仓规则不变
 	Shared      bool            // 多单、空单共用一笔资金轮流用（见 BacktestShared），只影响规则说明
 	Options     map[string]bool // 策略开关，键见 Info.Options
 }
@@ -164,6 +165,8 @@ type Info struct {
 	Indicators []IndicatorInfo          `json:"indicators"`  // 信号快照字段
 	WarmupBars int                      `json:"warmup_bars"` // 指标预热所需K线数
 	Directions []Direction              `json:"directions"`  // 支持的方向：long、short
+	// Setups 可以单独筛选回测的各类单子，按阶段分组；不支持筛选的策略为空
+	Setups []RuleGroup `json:"setups"`
 }
 
 // Rules 策略规则说明（随参数变化），按「市场阶段 → 单子」列出，页面据此画成表格
