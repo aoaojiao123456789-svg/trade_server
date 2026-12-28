@@ -14,14 +14,27 @@ import (
 // 我的持仓：系统只给信号和提醒，买没买、卖没卖以用户确认为准，与回测互不影响
 
 const (
-	positionSignalDays = 30 // 列出最近这么多天的信号，过期的也可以补录
-	positionRecentDays = 10 // 平仓后这么多天内又出现同方向信号时提醒
+	positionSignalDays = 30  // 列出最近这么多天的信号，过期的也可以补录
+	positionStreakDays = 400 // 往前多算这么多天的信号，用来数同一类信号已连续几天
+	positionRecentDays = 10  // 平仓后这么多天内又出现同方向信号时提醒
 	positionPriceSlack = 0.02
 	// 当天还没收盘、不知道高低价时，成交价离最近收盘价的最大偏差，只用来挡住输错的价格
 	positionLiveSlack = 0.3
 	fundingInterval   = 8 * int64(time.Hour/time.Millisecond)
 	openWindow        = int64(time.Hour / time.Millisecond)
 )
+
+// addNotes 持仓时又出现的信号，历史上按各自规则平仓的表现，与空仓时出现的对比。
+// 数据为 BTC 2017～2026 年、12 种日线收盘时间合计，连续多天的信号只算第一天；规则改动后需要重算
+var addNotes = map[strategy.ReasonCode]string{
+	strategy.ReasonBullTrendEntry:   "历史上持仓时再出现的只有约 31% 赚钱，多数是亏的，靠少数大行情拉高平均；空仓时出现的约 53%",
+	strategy.ReasonRangeEMACrossUp:  "历史上持仓时再出现的平均是亏的：约 19% 赚钱，平均每笔 -1.6%；空仓时出现的约 44%、+6.3%",
+	strategy.ReasonRangeOversold:    "历史上持仓时再出现的不比空仓时差：约 73% 赚钱，平均每笔 +3.9%；但次数很少，只能参考",
+	strategy.ReasonRangeOversoldPat: "历史上持仓时再出现的不比空仓时差：约 62% 赚钱，平均每笔 +2.0%；但次数很少，只能参考",
+	strategy.ReasonRangeBreakout:    "历史上持仓时没有再出现过这类信号，没有数据可参考",
+	strategy.ReasonRangeShortCross:  "历史上持仓时再出现的约 43% 赚钱，平均每笔 +7.2%；但次数很少，只能参考",
+	strategy.ReasonBearTrendEntry:   "历史上持仓时再出现的明显变差：约 39% 赚钱，平均每笔 +1.3%；空仓时出现的约 58%、+9.9%",
+}
 
 var errPositionMissing = errors.New("记录不存在")
 
@@ -34,7 +47,9 @@ type positionSignalResp struct {
 	Status     string              `json:"status"`    // pending 待确认 / expired 已过期 / skipped 不做
 	SkipID     int64               `json:"skip_id"`   // 不做的记录，用于撤销
 	NextOpen   *float64            `json:"next_open"` // 次日开盘价，补录时参考；次日还没收盘时为空
-	Holding    bool                `json:"holding"`   // 该方向已有持仓，不能再买
+	Adding     bool                `json:"adding"`    // 该方向已有持仓，再做就是加仓
+	AddNote    string              `json:"add_note"`  // 加仓时的历史表现，仅 adding 时有
+	Streak     int                 `json:"streak"`    // 同一类信号连续出现的第几天，从 1 开始
 	Tip        string              `json:"tip"`
 }
 
@@ -87,6 +102,18 @@ type positionResp struct {
 	HoldRate   *float64            `json:"hold_rate"`   // 已平仓但按规则还拿着时，到最近收盘的收益率
 }
 
+// positionTotalResp 同方向各笔持仓的合计
+type positionTotalResp struct {
+	Side       string  `json:"side"`
+	Count      int     `json:"count"`
+	Quantity   float64 `json:"quantity"`
+	AvgPrice   float64 `json:"avg_price"`
+	Cost       float64 `json:"cost"`
+	Profit     float64 `json:"profit"`
+	ProfitRate float64 `json:"profit_rate"`
+	StopProfit float64 `json:"stop_profit"` // 全部按各自止损价平仓的盈亏，通常为负
+}
+
 type positionsResp struct {
 	Symbol       string                                     `json:"symbol"`
 	AsOf         int64                                      `json:"as_of"` // 最近一根已收盘日线的开盘时间，0 为没有数据
@@ -94,8 +121,9 @@ type positionsResp struct {
 	StopLoss     float64                                    `json:"stop_loss"`
 	FeeRate      float64                                    `json:"fee_rate"`
 	Signals      []positionSignalResp                       `json:"signals"` // 新的在前
-	Holding      []positionResp                             `json:"holding"`
-	Closed       []positionResp                             `json:"closed"` // 新的在前
+	Holding      []positionResp                             `json:"holding"` // 同方向可以有多笔，各自按自己的开仓价和规则跟踪
+	Totals       []positionTotalResp                        `json:"totals"`  // 多单、空单分开合计，没有持仓的方向不列
+	Closed       []positionResp                             `json:"closed"`  // 新的在前
 	EntryTypes   map[strategy.ReasonCode]strategy.EntryType `json:"entry_types"`
 	ReasonLabels map[strategy.ReasonCode]string             `json:"reason_labels"`
 }
@@ -115,7 +143,7 @@ func newPositionBook(symbol string, klines []*Kline, positions []*Position) *pos
 	params := strategy.Params{Direction: strategy.DirectionBoth, StopRate: strategy.DefaultStopRate}
 	b.track = s.Prepare(b.candles, params)
 	// 判断信号与跟踪平仓各用一份，互不影响
-	b.signals = strategy.EntrySignals(s.Prepare(b.candles, params), b.candles, len(b.candles)-positionSignalDays, strategy.DefaultStopRate)
+	b.signals = strategy.EntrySignals(s.Prepare(b.candles, params), b.candles, len(b.candles)-positionSignalDays-positionStreakDays, strategy.DefaultStopRate)
 	return b
 }
 
@@ -177,7 +205,7 @@ func (b *positionBook) view() positionsResp {
 	}
 	resp := positionsResp{
 		Symbol: b.symbol, StopLoss: strategy.DefaultStopRate, FeeRate: strategy.DefaultFeeRate,
-		Signals: []positionSignalResp{}, Holding: []positionResp{}, Closed: []positionResp{},
+		Signals: []positionSignalResp{}, Holding: []positionResp{}, Totals: []positionTotalResp{}, Closed: []positionResp{},
 		EntryTypes: info.EntryTypes, ReasonLabels: info.ReasonLabels,
 	}
 	n := len(b.candles)
@@ -205,7 +233,35 @@ func (b *positionBook) view() positionsResp {
 	}
 	slices.SortStableFunc(resp.Closed, func(x, y positionResp) int { return int(sign(y.CloseTime - x.CloseTime)) })
 	resp.Signals = b.signalViews(shortExits)
+	resp.Totals = b.totals()
 	return resp
+}
+
+// totals 按方向合计持仓
+func (b *positionBook) totals() []positionTotalResp {
+	out := []positionTotalResp{}
+	last := b.candles[len(b.candles)-1]
+	for _, side := range []strategy.Direction{strategy.DirectionLong, strategy.DirectionShort} {
+		t := positionTotalResp{Side: string(side)}
+		for _, p := range b.positions {
+			if p.Side != t.Side || p.Status != positionHolding {
+				continue
+			}
+			h := strategy.Holding{Short: side == strategy.DirectionShort, EntryPrice: p.OpenPrice}
+			profit, _, _ := p.profitAt(last.Close, last.Time+dayMillis)
+			stop, _, _ := p.profitAt(h.StopPrice(strategy.DefaultStopRate), last.Time+dayMillis)
+			t.Count++
+			t.Quantity += p.Quantity
+			t.Cost += p.Quantity * p.OpenPrice
+			t.Profit += profit
+			t.StopProfit += stop
+		}
+		if t.Count > 0 {
+			t.AvgPrice, t.ProfitRate = t.Cost/t.Quantity, t.Profit/t.Cost
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func sign(v int64) int64 { return min(max(v, -1), 1) }
@@ -260,14 +316,33 @@ func (b *positionBook) toResp(p *Position, h strategy.Holding, st strategy.Holdi
 	return r
 }
 
-// signalViews 最近的开仓信号，去掉已经买了的、当时手里已有同方向持仓的，以及空单暂停期里的
+// streaks 每个信号是同一类信号连续出现的第几天，与 b.signals 一一对应
+func (b *positionBook) streaks() []int {
+	out := make([]int, len(b.signals))
+	type run struct{ index, days int }
+	last := map[strategy.ReasonCode]run{}
+	for i, d := range b.signals {
+		r := run{d.Index, 1}
+		if p, ok := last[d.Signal.Code]; ok && p.index == d.Index-1 {
+			r.days = p.days + 1
+		}
+		last[d.Signal.Code], out[i] = r, r.days
+	}
+	return out
+}
+
+// signalViews 最近的开仓信号，去掉已经买了的，以及空单暂停期里的；手里已有同方向持仓时标明是加仓
 func (b *positionBook) signalViews(shortExits []*strategy.HoldingExit) []positionSignalResp {
 	out := []positionSignalResp{}
 	n := len(b.candles)
-	for _, d := range slices.Backward(b.signals) {
+	streaks := b.streaks()
+	for i, d := range slices.Backward(b.signals) {
+		if d.Index < n-positionSignalDays {
+			break
+		}
 		c := b.candles[d.Index]
 		side, known := sideOf(d.Signal.Action), c.Time+dayMillis // 收盘后才知道有信号
-		r := positionSignalResp{Side: side, Code: d.Signal.Code, Reason: d.Signal.Reason, SignalTime: c.Time, Plan: d.Plan, Status: "expired"}
+		r := positionSignalResp{Side: side, Code: d.Signal.Code, Reason: d.Signal.Reason, SignalTime: c.Time, Plan: d.Plan, Status: "expired", Streak: streaks[i]}
 		if d.Index == n-1 {
 			r.Status = "pending"
 		} else {
@@ -277,7 +352,7 @@ func (b *positionBook) signalViews(shortExits []*strategy.HoldingExit) []positio
 		if side == string(strategy.DirectionShort) && slices.ContainsFunc(shortExits, func(x *strategy.HoldingExit) bool { return x.PausesShort(d.Index) }) {
 			continue
 		}
-		hidden := false
+		taken := false
 		for _, p := range b.positions {
 			if p.Side != side {
 				continue
@@ -288,16 +363,21 @@ func (b *positionBook) signalViews(shortExits []*strategy.HoldingExit) []positio
 				}
 				continue
 			}
+			taken = taken || p.SignalTime == c.Time
+			// 当天的信号看现在有没有持仓，过期的看当时有没有
 			held := p.OpenTime < known && (p.Status == positionHolding || p.CloseTime > known)
-			hidden = hidden || held || p.SignalTime == c.Time
-			r.Holding = r.Holding || p.Status == positionHolding
+			r.Adding = r.Adding || held || r.Status == "pending" && p.Status == positionHolding
 			if p.Status == positionClosed && p.CloseTime <= known+dayMillis && known-p.CloseTime < positionRecentDays*dayMillis {
 				r.Tip = fmt.Sprintf("你 %s 刚平过仓，这可能还是同一波行情，不一定是新机会", time.UnixMilli(p.CloseTime).UTC().Format("2006-01-02"))
 			}
 		}
-		if !hidden {
-			out = append(out, r)
+		if taken {
+			continue
 		}
+		if r.Adding {
+			r.AddNote, r.Tip = addNotes[r.Code], ""
+		}
+		out = append(out, r)
 	}
 	return out
 }
@@ -337,7 +417,7 @@ func (b *positionBook) find(id int64, status string) (*Position, error) {
 // signal 找到用户要确认的那个信号，以及该信号已有的记录
 func (b *positionBook) signal(side string, signalTime int64) (*Position, error) {
 	for _, d := range b.signals {
-		if sideOf(d.Signal.Action) != side || b.candles[d.Index].Time != signalTime {
+		if d.Index < len(b.candles)-positionSignalDays || sideOf(d.Signal.Action) != side || b.candles[d.Index].Time != signalTime {
 			continue
 		}
 		for _, p := range b.positions {
@@ -353,16 +433,11 @@ func (b *positionBook) signal(side string, signalTime int64) (*Position, error) 
 	return nil, fmt.Errorf("最近 %d 天没有这个信号", positionSignalDays)
 }
 
-// open 用户确认开仓，返回要保存的记录
+// open 用户确认开仓，返回要保存的记录；同方向已有持仓时另记一笔，互不影响
 func (b *positionBook) open(side string, signalTime, openTime int64, price, quantity float64, now int64) (*Position, error) {
 	p, err := b.signal(side, signalTime)
 	if err != nil {
 		return nil, err
-	}
-	for _, o := range b.positions {
-		if o.Side == side && o.Status == positionHolding {
-			return nil, errors.New("这个方向已有持仓，先记录平仓再开新的")
-		}
 	}
 	if openTime < signalTime+dayMillis {
 		return nil, errors.New("成交时间不能早于信号当天收盘")
@@ -406,11 +481,6 @@ func (b *positionBook) reopen(id int64) (*Position, error) {
 	p, err := b.find(id, positionClosed)
 	if err != nil {
 		return nil, err
-	}
-	for _, o := range b.positions {
-		if o.Side == p.Side && o.Status == positionHolding {
-			return nil, errors.New("这个方向已有新的持仓，不能撤销")
-		}
 	}
 	p.Status, p.CloseTime, p.ClosePrice, p.Note = positionHolding, 0, 0, ""
 	return p, nil

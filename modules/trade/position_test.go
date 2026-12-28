@@ -2,6 +2,7 @@ package openapi
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -166,6 +167,81 @@ func TestPositionFlow(t *testing.T) {
 	}
 	if p, err = b.reopen(7); err != nil || p.Status != positionHolding || p.CloseTime != 0 {
 		t.Errorf("reopen = %+v, %v", p, err)
+	}
+}
+
+// 有持仓时仍显示同方向的新信号并标明加仓；可以再记一笔，各自跟踪、合计分方向
+func TestAddWhileHolding(t *testing.T) {
+	all := sineKlines(800)
+	now := all[len(all)-1].StartTime + dayMillis
+	var first, second strategy.DailySignal
+	var b *positionBook
+	for n := 330; n <= len(all) && second.Index == 0; n++ { // 找一天有多单信号，且前几天也有过多单信号
+		b = newPositionBook("BTCUSDT", all[:n], nil)
+		first, second = strategy.DailySignal{}, strategy.DailySignal{}
+		for _, d := range b.signals {
+			if sideOf(d.Signal.Action) != "long" || d.Index < n-10 {
+				continue
+			}
+			if d.Index == n-1 && first.Index > 0 {
+				second = d
+			} else if first.Index == 0 && d.Index < n-1 {
+				first = d
+			}
+		}
+	}
+	if second.Index == 0 {
+		t.Fatal("没有找到合适的行情")
+	}
+	cut := second.Index + 1
+	k := all[first.Index+1]
+	p1, err := b.open("long", all[first.Index].StartTime, k.StartTime, k.OpenPrice, 1, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1.ID = 1
+	b = newPositionBook("BTCUSDT", all[:cut], []*Position{p1})
+	s := findSignal(b.view(), "long", all[second.Index].StartTime)
+	if s == nil || !s.Adding || s.AddNote == "" || s.Streak < 1 {
+		t.Fatalf("持仓时应显示为加仓信号: %+v", s)
+	}
+	k = all[cut]
+	p2, err := newPositionBook("BTCUSDT", all[:cut+1], []*Position{p1}).open("long", s.SignalTime, k.StartTime, k.OpenPrice, 3, now)
+	if err != nil {
+		t.Fatalf("同方向应能再记一笔: %v", err)
+	}
+	p2.ID = 2
+	short := &Position{ID: 3, Side: "short", Status: positionHolding, OpenPrice: 100, Quantity: 1, SignalTime: k.StartTime - dayMillis, OpenTime: k.StartTime, Code: string(strategy.ReasonBearTrendEntry)}
+	v := newPositionBook("BTCUSDT", all[:cut+1], []*Position{p1, p2, short}).view()
+	if len(v.Holding) != 3 || len(v.Totals) != 2 {
+		t.Fatalf("holding = %+v, totals = %+v", v.Holding, v.Totals)
+	}
+	sum := v.Totals[0]
+	avg := (p1.OpenPrice + 3*p2.OpenPrice) / 4
+	if sum.Side != "long" || sum.Count != 2 || sum.Quantity != 4 || math.Abs(sum.AvgPrice-avg) > 1e-9 || math.Abs(sum.Profit-v.Holding[0].Profit-v.Holding[1].Profit) > 1e-9 {
+		t.Errorf("多单合计 = %+v", sum)
+	}
+	if want := -0.1*sum.Cost - 0.001*1.9*sum.Cost; math.Abs(sum.StopProfit-want) > 1e-9 {
+		t.Errorf("全部止损 = %v, want %v", sum.StopProfit, want)
+	}
+}
+
+func TestAddNotesCoverAllSetups(t *testing.T) {
+	s, _ := strategy.Get(strategy.DefaultID)
+	for code := range s.Info().EntryTypes {
+		if addNotes[code] == "" {
+			t.Errorf("%s 缺少加仓时的历史表现", code)
+		}
+	}
+}
+
+func TestStreaks(t *testing.T) {
+	sig := func(i int, code strategy.ReasonCode) strategy.DailySignal {
+		return strategy.DailySignal{Index: i, Signal: strategy.Signal{Code: code}}
+	}
+	b := &positionBook{signals: []strategy.DailySignal{sig(1, "a"), sig(2, "a"), sig(2, "b"), sig(3, "a"), sig(5, "a"), sig(5, "b")}}
+	if got := b.streaks(); !slices.Equal(got, []int{1, 2, 1, 3, 1, 1}) {
+		t.Errorf("streaks = %v", got)
 	}
 }
 
