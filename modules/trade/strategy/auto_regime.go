@@ -71,6 +71,7 @@ func (AutoRegime) Info() Info {
 		Notes: []string{
 			"阶段判断：牛市 EMA20 > EMA60 > EMA120、ADX >= 25 且 10 天内创过 60 日收盘新高；熊市 EMA20 < EMA60、ADX >= 25 且 10 天内创过 60 日收盘新低；其余为震荡市",
 			"熊市不要求 EMA60 < EMA120：暴涨后 EMA120 远低于 EMA60，大跌时要几个月才能排成空头，会把暴跌误判为震荡市",
+			"开仓说明里的压力位、认错位、盈亏比按信号当天收盘价估算，只供参考，不影响买卖：回测里按空间或盈亏比筛选单子，收益反而变差。牛市单、趋势单和两种空单没有目标价，用前 60 天的最高价或最低价作参考",
 			"所有指标都算出有效值之前不买入（数据从 2017-08-17 开始，约到 2018-01-02 才齐），避免用残缺的指标交易",
 			"均线和 ADX 都滞后，急跌之后即使已横盘反弹也会长期维持空头排列，所以牛熊还要求价格仍在创新高/新低",
 			"ATR 占比、布林带宽度只记录供分析，目前不参与阶段判断",
@@ -237,7 +238,7 @@ func (e *autoRegimeEval) Exit(i int, pos *Position) Signal {
 			ind.EMAFast[i], ind.EMAMid[i], ind.ADX[i], regimeADXTrend, ind.BarsSinceLow[i], regimeExtremeBars)}
 	}
 	// 开仓信号在成交前一根K线收盘产生，此时的阶段决定了由哪个策略负责这笔持仓
-	owner := e.ind.Classify(pos.EntryIndex - 1)
+	owner := e.ind.Classify(pos.signalIndex())
 	sub, ok := e.subs[owner]
 	if !ok {
 		return Signal{}
@@ -274,7 +275,15 @@ func (e *autoRegimeEval) Ready(i int) bool {
 
 // UpdateStops 止损单由买入这笔持仓的策略负责
 func (e *autoRegimeEval) UpdateStops(i int, pos *Position) {
-	if sub, ok := e.subs[e.ind.Classify(pos.EntryIndex-1)].(StopUpdater); ok {
+	if sub, ok := e.subs[e.ind.Classify(pos.signalIndex())].(StopUpdater); ok {
 		sub.UpdateStops(i, pos)
 	}
+}
+
+// EntryLevels 由开仓的策略给出
+func (e *autoRegimeEval) EntryLevels(i int, code ReasonCode) (EntryLevels, bool) {
+	if sub, ok := e.subs[e.ind.Classify(i)].(Planner); ok {
+		return sub.EntryLevels(i, code)
+	}
+	return EntryLevels{}, false
 }

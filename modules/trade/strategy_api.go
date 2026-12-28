@@ -45,6 +45,7 @@ type backtestTradeResp struct {
 	Indicators map[string]float64  `json:"indicators"`  // 信号K线的价格与策略指标
 	Profit     *float64            `json:"profit"`      // 本笔净收益（已计双边手续费、资金费和借币利息），仅平仓有值
 	ProfitRate *float64            `json:"profit_rate"` // 本笔净收益率，仅平仓有值
+	Plan       *strategy.Plan      `json:"plan"`        // 开仓时的压力位、认错位、盈亏比，仅开仓有值
 }
 
 type backtestSummaryResp struct {
@@ -75,6 +76,7 @@ type pendingSignalResp struct {
 	Reason     string              `json:"reason"`
 	SignalTime int64               `json:"signal_time"`
 	Indicators map[string]float64  `json:"indicators"`
+	Plan       *strategy.Plan      `json:"plan"` // 仅开仓有值
 }
 
 // 区间内一段连续处于同一市场阶段的K线
@@ -271,6 +273,16 @@ func (o *OpenAPI) getStrategyBacktest(c *wkhttp.Context) {
 	c.Response(resp)
 }
 
+func toCandles(klines []*Kline) []strategy.Candle {
+	candles := make([]strategy.Candle, len(klines))
+	for i, k := range klines {
+		candles[i] = strategy.Candle{
+			Time: k.StartTime, Open: k.OpenPrice, High: k.HighPrice, Low: k.LowPrice, Close: k.ClosePrice, Volume: k.BaseVolume,
+		}
+	}
+	return candles
+}
+
 // RunBacktest 在已加载的日线上运行回测；klines 按时间升序且含预热数据，从下标 start 开始交易
 func RunBacktest(klines []*Kline, start int, req BacktestRequest) (*BacktestResponse, error) {
 	s, ok := strategy.Get(req.StrategyID)
@@ -306,12 +318,7 @@ func RunBacktest(klines []*Kline, start int, req BacktestRequest) (*BacktestResp
 		params.Options[opt.Key] = req.Options[opt.Key] // 只接受策略定义的开关
 	}
 
-	candles := make([]strategy.Candle, len(klines))
-	for i, k := range klines {
-		candles[i] = strategy.Candle{
-			Time: k.StartTime, Open: k.OpenPrice, High: k.HighPrice, Low: k.LowPrice, Close: k.ClosePrice, Volume: k.BaseVolume,
-		}
-	}
+	candles := toCandles(klines)
 	var books []strategy.Book
 	mode := capitalSeparate
 	if req.Shared {
@@ -375,6 +382,7 @@ func RunBacktest(klines []*Kline, start int, req BacktestRequest) (*BacktestResp
 			ReasonCode: t.ReasonCode,
 			Reason:     t.Reason,
 			Indicators: t.Indicators,
+			Plan:       t.Plan,
 		}
 		if !t.Action.IsEntry() {
 			profit, rate := t.Profit, t.ProfitRate
@@ -384,7 +392,7 @@ func RunBacktest(klines []*Kline, start int, req BacktestRequest) (*BacktestResp
 	}
 	for _, p := range result.Pending {
 		resp.PendingSignals = append(resp.PendingSignals, pendingSignalResp{
-			Action: p.Action, ReasonCode: p.Code, Reason: p.Reason, SignalTime: p.SignalTime, Indicators: p.Indicators,
+			Action: p.Action, ReasonCode: p.Code, Reason: p.Reason, SignalTime: p.SignalTime, Indicators: p.Indicators, Plan: p.Plan,
 		})
 	}
 	return resp, nil

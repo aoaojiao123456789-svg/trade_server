@@ -411,7 +411,7 @@ func (e *rangeEMAMACDEval) Exit(i int, pos *Position) Signal {
 	}
 	ind := e.ind
 	// 买入信号在成交前一根K线收盘产生，据此判断这笔持仓属于哪一类
-	switch e.Entry(pos.EntryIndex - 1).Code {
+	switch e.Entry(pos.signalIndex()).Code {
 	case ReasonRangeEMACrossUp:
 		if indicator.CrossUnder(ind.EMAShort, ind.EMALong, i) {
 			return Signal{ActionSell, ReasonRangeEMACrossDwn, fmt.Sprintf(
@@ -446,4 +446,20 @@ func (e *rangeEMAMACDEval) Exit(i int, pos *Position) Signal {
 			"买入后 %d 天仍未回到布林中轨(收盘 %.2f < 中轨 %.2f)，限时离场", held, e.c[i].Close, ind.BBBasis[i])}
 	}
 	return Signal{}
+}
+
+// EntryLevels 超跌类单子的目标就是各自的卖出线；趋势单、趋势空单没有目标价，用近期高低点作参考
+func (e *rangeEMAMACDEval) EntryLevels(i int, code ReasonCode) (EntryLevels, bool) {
+	ind := e.ind
+	switch code {
+	case ReasonRangeEMACrossUp:
+		return highLevels(e.c, i, fmt.Sprintf("EMA%d 下穿 EMA%d（当天 %.2f）", rangeEMAShort, rangeEMALong, ind.EMALong[i])), true
+	case ReasonRangeShortCross:
+		return lowLevels(e.c, i, fmt.Sprintf("EMA%d 上穿 EMA%d（当天 %.2f）", rangeEMAShort, rangeEMALong, ind.EMALong[i])), true
+	case ReasonRangeOversold, ReasonRangeOversoldPat:
+		return EntryLevels{Target: ind.BBBasis[i], TargetName: "布林中轨", Fixed: true, Fail: fmt.Sprintf("买入 %d 天后仍未回到中轨", rangeOversldHold)}, true
+	case ReasonRangeBreakout:
+		return EntryLevels{Target: ind.BBUpper[i], TargetName: "布林上轨", Fixed: true, Fail: fmt.Sprintf("收盘跌回布林中轨 %.2f 下方", ind.BBBasis[i])}, true
+	}
+	return EntryLevels{}, false
 }

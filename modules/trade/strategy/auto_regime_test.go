@@ -20,7 +20,7 @@ func regimeInd(ms ...Market) RegimeIndicators {
 		case MarketBull:
 			r.EMAFast[i], r.EMASlow[i] = 110, 90
 		case MarketBear:
-			r.EMAFast[i], r.EMASlow[i] = 90, 110
+			r.EMAFast[i], r.EMASlow[i] = 95, 110 // 与 EMA60 差 5%，在熊市空单允许的范围内
 		case MarketUnknown:
 			r.ADX[i] = nan
 		}

@@ -25,6 +25,9 @@ var klineSymbols = []string{"BTCUSDT"}
 func (o *OpenAPI) syncApiData() {
 	ctx, cancel := context.WithCancel(context.Background())
 	o.stopSync = cancel
+	if err := o.db.createPositionTable(); err != nil {
+		o.Error("创建持仓表失败，“我的持仓”页无法使用", zap.Error(err))
+	}
 	go o.startApiTimer(ctx, time.Minute)
 }
 

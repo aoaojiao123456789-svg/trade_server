@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TangSengDaoDao/TangSengDaoDaoServer/modules/base/app"
@@ -22,11 +23,15 @@ type OpenAPI struct {
 	openapiAccessTokenPrefix string
 	commonService            commonapi.IService
 	db                       *DB
+	loadKlines               func(symbol string) ([]*Kline, error) // 全部已收盘日线，供持仓页使用
+	positions                positionStore
+	positionLock             sync.Mutex
 	stopSync                 context.CancelFunc
 	log.Log
 }
 
 func New(ctx *config.Context) *OpenAPI {
+	db := NewDB(ctx)
 	return &OpenAPI{
 		Log:                      log.NewTLog("Trade"),
 		ctx:                      ctx,
@@ -34,7 +39,11 @@ func New(ctx *config.Context) *OpenAPI {
 		openapiAuthcodePrefix:    "openapi:authcodePrefix:",
 		openapiAccessTokenPrefix: "openapi:accessTokenPrefix:",
 		commonService:            commonapi.NewService(ctx),
-		db:                       NewDB(ctx),
+		db:                       db,
+		positions:                db,
+		loadKlines: func(symbol string) ([]*Kline, error) {
+			return db.queryKlines(symbol, klineInterval1d, klineSyncStartTime, time.Now().UnixMilli(), maxKlineQueryLimit)
+		},
 	}
 }
 
@@ -45,6 +54,7 @@ func (o *OpenAPI) Route(r *wkhttp.WKHttp) {
 	r.GET("/v1/kline/1d/indicators", o.getDailyKlineIndicators)
 	r.GET("/v1/strategies", o.getStrategies)
 	r.GET("/v1/strategy/backtest", o.getStrategyBacktest)
+	o.routePositions(r)
 }
 
 // 单次查询最多返回的日线数（约 13 年），需大于全部历史数据，否则查询全部时最新的K线会被截断

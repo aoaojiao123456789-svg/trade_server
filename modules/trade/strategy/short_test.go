@@ -217,6 +217,22 @@ func TestBearTrendRules(t *testing.T) {
 	}
 }
 
+// EMA20 比 EMA60 低 6% 以上时不开空；已经开的空单不受影响
+func TestBearTrendMaxGap(t *testing.T) {
+	run := func(ema20 float64) Result {
+		c, ind := bars(80, 80, 80, 80), regimeInd(MarketBear, MarketBear, MarketBear, MarketBear)
+		ind.EMAMid, ind.EMAFast = fill(4, 100), []float64{ema20, 80.5, 80.5, 80.5} // 第1根起差距拉大到 19.5%
+		ind.ATRPct = fill(4, 0.1)
+		return Simulate(&bearTrendEval{c: c, ind: ind, exitEMA: fill(4, 200)}, c, 0, 1000, Params{})
+	}
+	if res := run(94.1); actions(res) != "short " || len(res.Pending) != 0 {
+		t.Errorf("低 5.9%% 应开空，之后差距拉大也继续持有: %+v %+v", res.Trades, res.Pending)
+	}
+	if res := run(94); len(res.Trades) != 0 || len(res.Pending) != 0 {
+		t.Errorf("低 6%% 不应开空: %+v %+v", res.Trades, res.Pending)
+	}
+}
+
 func TestBearTrendRebound(t *testing.T) {
 	// 第0根熊市开空，第1根 90 成交，第3根收盘 80 为最低；ATR 固定为收盘的 2%，EMA40 足够高不会触发
 	run := func(atr float64, closes ...float64) Result {
@@ -320,7 +336,7 @@ func TestAutoShortEngulfCover(t *testing.T) {
 			ms[i] = MarketBear
 		}
 		ind := regimeInd(ms...)
-		ind.EMAFast, ind.EMAMid, ind.ATRPct = fill(n, 150), fill(n, 160), fill(n, 0.5)
+		ind.EMAFast, ind.EMAMid, ind.ATRPct = fill(n, 152), fill(n, 160), fill(n, 0.5)
 		ev := &autoRegimeEval{c: c, ind: ind, subs: map[Market]Evaluator{
 			MarketBull: stubEval{code: "bull"}, MarketRange: stubEval{code: "range"},
 			MarketBear: &bearTrendEval{c: c, ind: ind, exitEMA: fill(n, 200)}}}

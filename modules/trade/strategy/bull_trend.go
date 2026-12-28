@@ -113,3 +113,11 @@ func (e *bullTrendEval) Exit(i int, _ *Position) Signal {
 	return Signal{ActionSell, ReasonBullTrendExit, fmt.Sprintf(
 		"连续 %d 天收盘低于 EMA%d，当天收盘 %.2f < %.2f", bullTrendExitDays, bullTrendExitEMA, e.c[i].Close, e.exitEMA[i])}
 }
+
+// EntryLevels 牛市单没有目标价，用近期最高价作参考
+func (e *bullTrendEval) EntryLevels(i int, code ReasonCode) (EntryLevels, bool) {
+	if code != ReasonBullTrendEntry {
+		return EntryLevels{}, false
+	}
+	return highLevels(e.c, i, fmt.Sprintf("连续 %d 天收盘低于 EMA%d（当天 %.2f）", bullTrendExitDays, bullTrendExitEMA, e.exitEMA[i])), true
+}

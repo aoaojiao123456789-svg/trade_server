@@ -272,6 +272,16 @@ type Position struct {
 	Interest   float64 // 空单累计的借币利息
 	Funding    float64 // 空单累计收到的资金费，负数为付出
 	Stops      map[ReasonCode]Stop
+	// SignalIndex 产生开仓信号的K线下标，0 表示成交前一根。回测总是次日开盘成交，不用设置；实际持仓可能晚几天才买，见 holding.go
+	SignalIndex int
+}
+
+// signalIndex 产生开仓信号的K线下标，据此判断持仓属于哪一类单子
+func (p *Position) signalIndex() int {
+	if p.SignalIndex > 0 {
+		return p.SignalIndex
+	}
+	return p.EntryIndex - 1
 }
 
 // SetStop 挂出或更新止损单
@@ -318,6 +328,7 @@ type Trade struct {
 	ReasonCode ReasonCode
 	Reason     string
 	Indicators map[string]float64 // 信号K线的价格与指标
+	Plan       *Plan              // 开仓时的压力位、认错位、盈亏比，仅开仓有
 	// 以下仅平仓记录有效
 	Profit     float64 // 本笔净收益 = 平仓到手资金 - 开仓投入资金
 	ProfitRate float64 // 本笔净收益率
@@ -330,6 +341,7 @@ type PendingSignal struct {
 	Reason     string
 	SignalTime int64
 	Indicators map[string]float64
+	Plan       *Plan // 仅开仓有
 }
 
 // Summary 回测汇总，收益均已扣除手续费
@@ -437,6 +449,7 @@ type order struct {
 	sig        Signal
 	signalTime int64
 	snapshot   map[string]float64
+	plan       *Plan // 仅开仓有
 }
 
 // Backtest 用策略回测；candles 含指标预热数据，从 startIndex 开始交易
@@ -473,7 +486,7 @@ func Simulate(ev Evaluator, candles []Candle, startIndex int, initialCapital flo
 		res.Trades = append(res.Trades, Trade{
 			Action: o.sig.Action, Time: candles[i].Time, SignalTime: o.signalTime, Price: price,
 			Quantity: pos.Quantity, Amount: cash, Fee: fee,
-			ReasonCode: o.sig.Code, Reason: o.sig.Reason, Indicators: o.snapshot,
+			ReasonCode: o.sig.Code, Reason: o.sig.Reason, Indicators: o.snapshot, Plan: o.plan,
 		})
 		s.TotalFee += fee
 		cash = 0
@@ -566,14 +579,14 @@ func Simulate(ev Evaluator, candles []Candle, startIndex int, initialCapital flo
 		}
 		for _, sig := range sigs {
 			if sig.Action != ActionNone {
-				pending = append(pending, &order{sig: sig, signalTime: c.Time, snapshot: ev.Snapshot(i)})
+				pending = append(pending, &order{sig: sig, signalTime: c.Time, snapshot: ev.Snapshot(i), plan: entryPlan(ev, i, sig, c.Close, p.StopRate)})
 			}
 		}
 	}
 
 	for _, o := range pending {
 		res.Pending = append(res.Pending, PendingSignal{
-			Action: o.sig.Action, Code: o.sig.Code, Reason: o.sig.Reason, SignalTime: o.signalTime, Indicators: o.snapshot,
+			Action: o.sig.Action, Code: o.sig.Code, Reason: o.sig.Reason, SignalTime: o.signalTime, Indicators: o.snapshot, Plan: o.plan,
 		})
 	}
 
