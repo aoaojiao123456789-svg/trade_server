@@ -112,40 +112,6 @@ func TestHeldSignals(t *testing.T) {
 	}
 }
 
-// 单独跟一个信号：次日开盘成交，止损和收盘平仓与回测一致，之后不再开仓
-func TestFollowSignal(t *testing.T) {
-	c := []Candle{
-		{Time: 0, Open: 100, High: 101, Low: 99, Close: 100},
-		{Time: 1, Open: 100, High: 105, Low: 95, Close: 100},
-		{Time: 2, Open: 100, High: 104, Low: 96, Close: 102},
-		{Time: 3, Open: 110, High: 112, Low: 85, Close: 90},
-		{Time: 4, Open: 90, High: 95, Low: 85, Close: 90},
-	}
-	run := func(a Action, stop float64, exits ...int) Result {
-		ev := &shortEval{fakeEval: fakeEval{exits: map[int]bool{}}, shorts: map[int]bool{1: true, 2: true, 3: true}}
-		for _, i := range exits {
-			ev.exits[i] = true
-		}
-		return FollowSignal(ev, c, daily(0, a, "a"), Params{FeeRate: 0.001, StopRate: stop, Direction: DirectionLong})
-	}
-	r := run(ActionBuy, 0.1, 2)
-	if len(r.Trades) != 2 || r.Trades[0].Time != 1 || r.Trades[1].SignalTime != 2 || r.Trades[1].Price != 110 || !near(r.Trades[1].ProfitRate, 1.1*0.999*0.999-1) {
-		t.Errorf("收盘平仓: %+v", r.Trades)
-	}
-	if r = run(ActionBuy, 0.1); len(r.Trades) != 2 || r.Trades[1].ReasonCode != ReasonStopLoss || r.Trades[1].Time != 3 || !near(r.Trades[1].Price, 90) {
-		t.Errorf("止损: %+v", r.Trades)
-	}
-	if r = run(ActionShort, 0.1, 2); len(r.Trades) != 2 || r.Trades[1].Action != ActionCover || r.Trades[1].ProfitRate > -0.1 {
-		t.Errorf("空单: %+v", r.Trades)
-	}
-	if r = run(ActionBuy, 0); len(r.Trades) != 1 || !r.Summary.Holding || len(r.Pending) != 0 {
-		t.Errorf("还没到卖点: %+v", r)
-	}
-	if r = run(ActionBuy, 0, 4); len(r.Trades) != 1 || len(r.Pending) != 1 || r.Pending[0].Action != ActionSell {
-		t.Errorf("最后一天才出平仓信号: %+v", r)
-	}
-}
-
 func TestPausesShort(t *testing.T) {
 	x := &HoldingExit{Index: 10, Code: ReasonShortEngulf}
 	if x.PausesShort(9) || !x.PausesShort(10) || !x.PausesShort(19) || x.PausesShort(20) {

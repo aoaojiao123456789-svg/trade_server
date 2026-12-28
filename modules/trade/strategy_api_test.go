@@ -203,11 +203,23 @@ func TestRunBacktestHeldSignals(t *testing.T) {
 		if len(r.HeldSignals) == 0 {
 			t.Fatal("应有持仓期间的信号")
 		}
+		seen := map[strategy.Action]bool{}
+		for i, x := range r.ClosePoints {
+			seen[x.Action] = true
+			if x.Action.IsEntry() || r.ReasonLabels[x.ReasonCode] == "" || i > 0 && x.SignalTime < r.ClosePoints[i-1].SignalTime {
+				t.Errorf("卖点有误: %+v", x)
+			}
+			for _, tr := range r.Trades {
+				if tr.Action == x.Action && tr.SignalTime == x.SignalTime {
+					t.Errorf("已成交的平仓不应再列出: %+v", x)
+				}
+			}
+		}
+		if !seen[strategy.ActionSell] || !seen[strategy.ActionCover] {
+			t.Errorf("平多、平空的卖点都应有: %v", seen)
+		}
 		types := r.EntryTypes
 		for i, h := range r.HeldSignals {
-			if x := h.Exit; x == nil && h.HoldRate == nil || x != nil && (x.Action.IsEntry() || x.SignalTime <= h.SignalTime || (x.ProfitRate == nil) != (h.HoldRate != nil)) {
-				t.Errorf("卖点有误: %+v %+v", h, x)
-			}
 			if types[h.ReasonCode].Label == "" || !h.Action.IsEntry() || h.Days < 1 || i > 0 && h.SignalTime < r.HeldSignals[i-1].SignalTime {
 				t.Errorf("信号有误: %+v", h)
 			}

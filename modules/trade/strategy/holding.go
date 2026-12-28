@@ -212,40 +212,6 @@ func HeldSignals(b Book, candles []Candle, signals []DailySignal) []HeldSignal {
 	return out
 }
 
-// followEval 只在第 at 根K线给出 sig 这一个开仓信号，平仓和止损沿用原策略
-type followEval struct {
-	Evaluator
-	at  int
-	sig Signal
-}
-
-func (e *followEval) Entry(i int) Signal {
-	if i == e.at && e.sig.Action == ActionBuy {
-		return e.sig
-	}
-	return Signal{}
-}
-
-func (e *followEval) EntryShort(i int) Signal {
-	if i == e.at && e.sig.Action == ActionShort {
-		return e.sig
-	}
-	return Signal{}
-}
-
-func (e *followEval) UpdateStops(i int, pos *Position) {
-	if s, ok := e.Evaluator.(StopUpdater); ok {
-		s.UpdateStops(i, pos)
-	}
-}
-
-// FollowSignal 假设另有一笔钱单独跟了信号 d，按同样的平仓、止损、费用规则做这一笔的结果；只用来展示。
-// ev 不能再拿去判断开仓：空单平仓后的暂停会留在里面
-func FollowSignal(ev Evaluator, candles []Candle, d DailySignal, p Params) Result {
-	p.Direction = DirectionBoth
-	return Simulate(&followEval{ev, d.Index, d.Signal}, candles, d.Index, 1, p)
-}
-
 // PausesShort 空单按 exit 平仓后，第 i 根K线是否处于暂停开空的几天里
 func (exit *HoldingExit) PausesShort(i int) bool {
 	return exit != nil && exit.Code == ReasonShortEngulf && i >= exit.Index && i < exit.Index+shortEngulfPause

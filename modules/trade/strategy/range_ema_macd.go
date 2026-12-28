@@ -417,6 +417,16 @@ func (e *rangeEMAMACDEval) exitShort(i int) Signal {
 	return Signal{}
 }
 
+// crossDown 趋势单的卖出信号：EMA5 下穿 EMA20
+func (e *rangeEMAMACDEval) crossDown(i int) Signal {
+	ind := e.ind
+	if indicator.CrossUnder(ind.EMAShort, ind.EMALong, i) {
+		return Signal{ActionSell, ReasonRangeEMACrossDwn, fmt.Sprintf(
+			"EMA5(%.2f) 下穿 EMA20(%.2f)", ind.EMAShort[i], ind.EMALong[i])}
+	}
+	return Signal{}
+}
+
 func (e *rangeEMAMACDEval) Exit(i int, pos *Position) Signal {
 	if pos.Short {
 		return e.exitShort(i)
@@ -425,9 +435,8 @@ func (e *rangeEMAMACDEval) Exit(i int, pos *Position) Signal {
 	// 买入信号在成交前一根K线收盘产生，据此判断这笔持仓属于哪一类
 	switch e.Entry(pos.signalIndex()).Code {
 	case ReasonRangeEMACrossUp:
-		if indicator.CrossUnder(ind.EMAShort, ind.EMALong, i) {
-			return Signal{ActionSell, ReasonRangeEMACrossDwn, fmt.Sprintf(
-				"EMA5(%.2f) 下穿 EMA20(%.2f)", ind.EMAShort[i], ind.EMALong[i])}
+		if sig := e.crossDown(i); sig.Action != ActionNone {
+			return sig
 		}
 		// 成交当天刚开仓，从第二天起才看形态
 		if gain := e.c[i].Close/pos.EntryPrice - 1; i > pos.EntryIndex && gain >= rangePatternGain {

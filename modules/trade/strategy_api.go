@@ -88,20 +88,14 @@ type heldSignalResp struct {
 	SignalTime int64               `json:"signal_time"`
 	Days       int                 `json:"days"` // 持仓期间连续出现的天数
 	Plan       *strategy.Plan      `json:"plan"`
-	Exit       *heldExitResp       `json:"exit"`      // 如果当时跟了，按规则的卖点；还没到卖点时为空
-	HoldRate   *float64            `json:"hold_rate"` // 跟了且还没卖出时，到最后收盘的收益率（扣费后）；还没成交时为空
 }
 
-// 跟了持仓期间的信号后，按规则平仓的那一天
-type heldExitResp struct {
+// 某天收盘满足了平仓规则，与手里有没有单子无关，只供展示
+type closePointResp struct {
 	Action     strategy.Action     `json:"action"` // sell / cover
 	ReasonCode strategy.ReasonCode `json:"reason_code"`
 	Reason     string              `json:"reason"`
 	SignalTime int64               `json:"signal_time"`
-	// 以下在下一天开盘才成交时为空
-	Time       *int64   `json:"time"`
-	Price      *float64 `json:"price"`
-	ProfitRate *float64 `json:"profit_rate"` // 扣费后
 }
 
 // 区间内一段连续处于同一市场阶段的K线
@@ -141,6 +135,7 @@ type BacktestResponse struct {
 	CapitalMode     string                                     `json:"capital_mode"`    // separate / shared
 	PendingSignals  []pendingSignalResp                        `json:"pending_signals"` // 多单、空单可能各有一个
 	HeldSignals     []heldSignalResp                           `json:"held_signals"`    // 持仓期间新出现的开仓信号，按时间升序；只供展示，不影响收益
+	ClosePoints     []closePointResp                           `json:"close_points"`    // 满足平仓规则但没有成交的日子，按时间升序；只供展示，不影响收益
 	Direction       strategy.Direction                         `json:"direction"`       // 本次回测的交易方向
 	Regime          strategy.Market                            `json:"regime"`          // 本次回测只在该市场阶段开仓，all 为不限
 	StopLoss        float64                                    `json:"stop_loss"`       // 本次回测的止损比例，0 表示不止损
@@ -309,25 +304,6 @@ func toCandles(klines []*Kline) []strategy.Candle {
 	return candles
 }
 
-// heldOutcome 单独跟一个信号的结果：卖点，以及还没卖出时的浮动收益率
-func heldOutcome(r strategy.Result) (exit *heldExitResp, holdRate *float64) {
-	if len(r.Trades) == 2 {
-		t := r.Trades[1]
-		return &heldExitResp{
-			Action: t.Action, ReasonCode: t.ReasonCode, Reason: t.Reason, SignalTime: t.SignalTime,
-			Time: &t.Time, Price: &t.Price, ProfitRate: &t.ProfitRate,
-		}, nil
-	}
-	if !r.Summary.Holding {
-		return nil, nil // 最后一天才出的信号，还没成交
-	}
-	if len(r.Pending) > 0 {
-		p := r.Pending[0]
-		exit = &heldExitResp{Action: p.Action, ReasonCode: p.Code, Reason: p.Reason, SignalTime: p.SignalTime}
-	}
-	return exit, &r.Summary.FloatingProfitRate
-}
-
 // RunBacktest 在已加载的日线上运行回测；klines 按时间升序且含预热数据，从下标 start 开始交易
 func RunBacktest(klines []*Kline, start int, req BacktestRequest) (*BacktestResponse, error) {
 	s, ok := strategy.Get(req.StrategyID)
@@ -395,6 +371,7 @@ func RunBacktest(klines []*Kline, start int, req BacktestRequest) (*BacktestResp
 		CapitalMode:     mode,
 		PendingSignals:  []pendingSignalResp{},
 		HeldSignals:     []heldSignalResp{},
+		ClosePoints:     []closePointResp{},
 		Direction:       req.Direction,
 		Regime:          regime,
 		Setups:          setups,
@@ -442,17 +419,21 @@ func RunBacktest(klines []*Kline, start int, req BacktestRequest) (*BacktestResp
 		})
 	}
 	signals := strategy.EntrySignals(s.Prepare(candles, params), candles, start, params.StopRate)
-	follow := s.Prepare(candles, params)
+	closing := s.Prepare(candles, params)
 	for _, b := range books {
 		for _, h := range strategy.HeldSignals(b, candles, signals) {
-			r := heldSignalResp{
+			resp.HeldSignals = append(resp.HeldSignals, heldSignalResp{
 				Action: h.Signal.Action, ReasonCode: h.Signal.Code, Reason: h.Signal.Reason,
 				SignalTime: candles[h.Index].Time, Days: h.Days, Plan: h.Plan,
-			}
-			r.Exit, r.HoldRate = heldOutcome(strategy.FollowSignal(follow, candles, h.DailySignal, params))
-			resp.HeldSignals = append(resp.HeldSignals, r)
+			})
+		}
+		for _, x := range strategy.ClosePoints(closing, b, candles, start) {
+			resp.ClosePoints = append(resp.ClosePoints, closePointResp{
+				Action: x.Signal.Action, ReasonCode: x.Signal.Code, Reason: x.Signal.Reason, SignalTime: candles[x.Index].Time,
+			})
 		}
 	}
 	slices.SortStableFunc(resp.HeldSignals, func(a, b heldSignalResp) int { return cmp.Compare(a.SignalTime, b.SignalTime) })
+	slices.SortStableFunc(resp.ClosePoints, func(a, b closePointResp) int { return cmp.Compare(a.SignalTime, b.SignalTime) })
 	return resp, nil
 }
